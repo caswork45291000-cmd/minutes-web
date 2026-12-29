@@ -182,21 +182,23 @@ const live=()=>{if(testing){$('tout').textContent=[...testing.got,partial].join(
 function addSeg(x,who){x=str(x).trim();if(testing&&who===undefined){partial='';if(x)testing.got.push(x);live();return}if(who===undefined){who=psp??speaker;partial='';psp=null;live()}if(!x)return;const s={t:Math.floor(m.dur),sp:who,x};m.segs.push(s);
   const near=innerHeight+scrollY>document.body.scrollHeight-260;$('segs').append(segRow(s));$('hello').hidden=true;if(near&&want&&tab==='raw')scrollTo(0,document.body.scrollHeight);save()}
 function speech(){
-  const r=rec=new SR();r.lang=m.lang;r.continuous=!MOB;r.maxAlternatives=3;r.interimResults=true;const t0=Date.now();let got=false,fin=0;
-  r.onresult=e=>{if(rec!==r)return;got=true;fails=0;let p='';for(let i=e.resultIndex;i<e.results.length;i++){const q=e.results[i];if(q.isFinal){if(i>=fin){fin=i+1;if(testing)testing.alts.push([...q].map(a=>str(a.transcript)));addSeg(q[0].transcript)}}else p+=q[0].transcript}partial=p;live()};
-  r.onerror=e=>{if(rec!==r)return;if(testing&&e.error!=='aborted')testing.err=e.error;
+  const r=rec=new SR();r.lang=m.lang;r.continuous=!MOB;r.maxAlternatives=3;r.interimResults=true;const t0=Date.now();for(const k of['start','audiostart','speechstart','end'])r.addEventListener?.(k,()=>lg(k));let got=false,fin=0;
+  r.onresult=e=>{if(rec!==r)return;got=true;fails=0;mobTry=0;let p='';for(let i=e.resultIndex;i<e.results.length;i++){const q=e.results[i];if(q.isFinal){if(i>=fin){fin=i+1;if(testing)testing.alts.push([...q].map(a=>str(a.transcript)));addSeg(q[0].transcript)}}else p+=q[0].transcript}partial=p;live()};
+  r.onerror=e=>{lg('!'+e.error);if(rec!==r)return;if(MOB&&/^(audio-capture|not-allowed|service-not-allowed)$/.test(e.error)&&mobTry<3){mobTry++;r.again=true;return}if(testing&&e.error!=='aborted')testing.err=e.error;
     if(e.error==='not-allowed'||e.error==='service-not-allowed'){r.dead=true;
+      if(MOB){ls.set('micok',asked?'1':'');stopRec();note(e.error==='service-not-allowed'?'میکروفون اجازه دارد، ولی سرویس تبدیل گفتار این مرورگر کار نمی‌کند. در اندروید، برنامهٔ Google را نصب یا به‌روز کنید و اجازهٔ میکروفون آن را روشن کنید. در آیفون، دیکته (Dictation) را در تنظیمات صفحه‌کلید روشن کنید.':'گوشی اجازهٔ شروع نداد. یک بار دیگر دکمه را بزنید. اگر باز قطع شد، «کپی نتیجهٔ تست‌ها» را بزنید و بفرستید.',1);return}
       if(dict){forceDict=true;stopRec();note('اگر همین حالا اجازهٔ میکروفون دادید، دوباره ضبط را بزنید.')}
       else{stopRec();note('دسترسی به میکروفون یا تشخیص گفتار داده نشد. اگر همین حالا اجازه دادید، دوباره ضبط را بزنید. '+CHROME,1)}}
     else if(e.error==='language-not-supported'){r.dead=true;note('مرورگر این زبان را پشتیبانی نمی‌کند. صدا همچنان ضبط می‌شود. '+CHROME,1)}
     else if(e.error==='network')fails+=2;
     else if(e.error==='audio-capture'){r.dead=true;stopRec();note('میکروفونی پیدا نشد. اتصال میکروفون را بررسی کنید.',1)}};
-  r.onend=()=>{if(rec!==r)return;if(partial)addSeg(partial);if(!want||r.dead)return;
+  r.onend=()=>{if(rec!==r)return;if(partial)addSeg(partial);if(!want||r.dead)return;if(r.again){setTimeout(()=>{if(want&&rec===r)speech()},500*mobTry);return}
     if(!got&&Date.now()-t0<1500)fails++;
     if(fails>=4)note('سرویس تشخیص گفتار مرورگر جواب نمی‌دهد (معمولاً به‌خاطر اینترنت یا فیلترشکن). '+(mr?'صدا همچنان ضبط می‌شود':'صدا ضبط نمی‌شود')+' و اتصال دوباره امتحان می‌شود.',1);
     setTimeout(()=>{if(want&&rec===r)speech()},Math.min((MOB&&!fails?40:200)*2**fails,8000))};
-  try{r.start()}catch{}
+  try{r.start()}catch(e){lg('!start '+e.name)}
 }
+let mobTry=0,asked=false,log=[],log0=0;const lg=k=>{if(log.length<60)log.push(k+'@'+(Date.now()-log0))};
 async function record(){
   if(!navigator.mediaDevices?.getUserMedia||!W.MediaRecorder||st.microphone==='unavailable')return false;
   try{const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}});
@@ -218,7 +220,7 @@ const micMsg=()=>{
   if(/^NotReadable/.test(micE))return 'برنامهٔ دیگری میکروفون را گرفته است. آن را ببندید و دوباره امتحان کنید.';
   return ''};
 async function startRec(){
-  if(want||starting)return;note('');starting=true;micE='';
+  if(want||starting)return;note('');starting=true;micE='';mobTry=0;asked=false;log=[];log0=Date.now();
   const pick=$('engine').value,useDict=dict&&pick!=='speech'&&(pick==='dict'||forceDict||!SR||st.speech==='unavailable');
   if(!useDict&&(!SR||st.speech==='unavailable')){starting=false;note(CHROME+' اینجا می‌توانید متن را بچسبانید و صورتجلسه بگیرید.',1);return}
   want=true;peak=0;mode=useDict?'dict':'speech';fails=0;last=performance.now();ui();
@@ -228,7 +230,7 @@ async function startRec(){
   else{
     if(perms&&(MOB?['speech']:['speech','microphone']).some(k=>!/^(granted|allowed)$/.test(st[k]))){try{await perms.request(MOB?['speech']:['microphone','speech']);for(const k in st)st[k]=str(await perms.state(k))}catch{}}
     starting=false;if(!want)return;
-    const ok=!MOB&&await record();if(MOB&&!perms)await askMic();if(!want)return;const bad=micMsg();if(bad){if(testing)testing.err=micE;await stopRec();note(bad,1);return}speech();if(!ok&&!testing)note(MOB?'روی گوشی فقط متن نوشته می‌شود و فایل صدا ضبط نمی‌شود. صفحه را روشن و باز نگه دارید.':'متن نوشته می‌شود، ولی فایل صدا در این مرورگر ضبط نمی‌شود.')}
+    const ok=!MOB&&await record();if(MOB&&!perms&&!ls.get('micok')){asked=true;await askMic();if(!micE)ls.set('micok','1')}if(!want)return;const bad=micMsg();if(bad){if(testing)testing.err=micE;await stopRec();note(bad,1);return}speech();if(!ok&&!testing)note(MOB?'روی گوشی فقط متن نوشته می‌شود و فایل صدا ضبط نمی‌شود. صفحه را روشن و باز نگه دارید.':'متن نوشته می‌شود، ولی فایل صدا در این مرورگر ضبط نمی‌شود.')}
   if(!want)return;
   last=performance.now();let secs=0,quiet=false;tick=setInterval(()=>{const n=performance.now(),d=(n-last)/1000;last=n;secs+=d;if(!testing)m.dur+=d;$('clock').textContent=hms(testing?secs:m.dur);
     if(an&&!quiet&&secs>8&&peak<.04){quiet=true;note('صدای میکروفون خیلی ضعیف است. نزدیک‌تر صحبت کنید یا در تنظیمات صدای ویندوز، میکروفون درست را پیش‌فرض کنید.',1)}},500);
@@ -266,7 +268,7 @@ async function runTest(){
   if(!want&&testing){const T=testing;testing=null;T.err=T.err||$('note').textContent;await finishTest(T);ui()}
 }
 async function finishTest(T){
-  const got=T.got.join(' ').replace(/\s+/g,' ').trim(),d={id:'t'+Date.now().toString(36),at:Date.now(),ref:T.ref,got,alts:JSON.stringify(T.alts).slice(0,4000),acc:score(T.ref,got),engine:mode,lang:m.lang,peak:T.meter?Math.round(peak*100):-1,mic:T.mic,err:T.err,ua:navigator.userAgent,ai:'',aiAcc:-1};
+  const got=T.got.join(' ').replace(/\s+/g,' ').trim(),d={id:'t'+Date.now().toString(36),at:Date.now(),ref:T.ref,got,alts:JSON.stringify(T.alts).slice(0,4000),acc:score(T.ref,got),engine:mode,lang:m.lang,peak:T.meter?Math.round(peak*100):-1,mic:T.mic,err:T.err,log:log.join(' '),ua:navigator.userAgent,ai:'',aiAcc:-1};
   const out=$('tout');out.replaceChildren(el('div',{className:'score',textContent:got?fa(d.acc)+'٪ درست':'متنی نیامد'}));
   if(got)out.append(el('p',{style:'font-size:20px'},...marked(T.ref,got)));
   else out.append(el('p',{textContent:T.err?'شنیدن انجام نشد. پیام بالای صفحه را ببینید.':T.meter&&peak<.04?'صدایی از میکروفون نرسید. میکروفون پیش‌فرض ویندوز را بررسی کنید.':'متنی از سرویس تبدیل گفتار نیامد. اینترنت یا فیلترشکن را بررسی کنید.'}));
