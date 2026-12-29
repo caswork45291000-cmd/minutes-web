@@ -38,17 +38,21 @@ function load(k,f){onp=f||onp;if(w&&key===k)return;w?.terminate();key=k;ready=fa
   w.onmessage=({data:d})=>{if(d.fail)die(d.fail);else if(d.id){const c=cb[d.id];delete cb[d.id];d.err?c?.[1](Error(d.err)):c?.[0](d)}else{if(d.ready)ready=true;onp(d)}};
   w.postMessage({ort:ORT,...M})}
 const run=x0=>new Promise((r,j)=>{if(!w){j(Error('no model'));return}const x=new Float32Array(x0.length+9600);x.set(x0);cb[++id]=[r,j];w.postMessage({id,x},[x.buffer])});
-/* بریدن صدا در مکث‌ها به بخش‌های حداکثر ۱۹ ثانیه‌ای */
-function cutter(emit){let b=[],n=0,at=0,sil=0,sp=0,mx=0;const SR=16000;
-  const take=c=>{const o=new Float32Array(n);let i=0;for(const[x]of b){o.set(x,i);i+=x.length}const s=at/SR,h=sp>SR*.25;at+=c;b=[];n=0;sil=0;sp=0;if(h)emit(o.slice(0,c),s);if(c<o.length)add(o.slice(c))};
-  const add=x=>{for(let i=0;i<x.length;i+=1600){const y=x.slice(i,i+1600);let e=0;for(const v of y)e+=v*v;const r=Math.sqrt(e/y.length);mx=Math.max(r,mx*.9995);const q=r<Math.max(.002,mx*.1);b.push([y,r]);n+=y.length;if(q)sil+=y.length;else{sil=0;sp+=y.length}
-    if(!sp&&n>SR){while(b.length>5){const[z]=b.shift();n-=z.length;at+=z.length}sil=n;continue}
-    if(sil>=SR*1.2||(sil>=SR*.6&&n>=SR*5)||(sil>=SR*.3&&n>=SR*12))take(n);
-    else if(n>=SR*19){let c=n,l=1e9,p=0;b.forEach(([z,e],j)=>{p+=z.length;if(j>b.length-60&&j<b.length-3&&e<l){l=e;c=p}});take(c)}}};
-  return{add,cut:()=>{if(n)take(n)}}}
-/* گرفتن صدای زندهٔ میکروفون با نرخ ۱۶ کیلوهرتز */
-function tap(ac,src,f){const p=ac.createScriptProcessor(4096,1,1),k=ac.sampleRate/16000;let pos=0,sum=0,c=0;src.connect(p);p.connect(ac.destination);
-  p.onaudioprocess=e=>{const d=e.inputBuffer.getChannelData(0);if(k===1){f(new Float32Array(d));return}const o=[];for(const v of d){sum+=v;c++;if(++pos>=k){pos-=k;o.push(sum/c);sum=c=0}}f(Float32Array.from(o))};return()=>{p.onaudioprocess=null;p.disconnect();src.disconnect(p)}}
+/* بریدن یک صدای کامل در مکث‌ها. آستانهٔ گفتار از نویز همان محیط حساب می‌شود تا صدای دور یا ضعیف سکوت حساب نشود */
+function split(x){const B=1600,N=Math.ceil(x.length/B),R=new Float32Array(N),F=new Float32Array(N),out=[];
+  for(let i=0;i<N;i++){let e=0,k=0;for(let j=i*B;j<Math.min(x.length,i*B+B);j++,k++)e+=x[j]*x[j];R[i]=Math.sqrt(e/k)}
+  for(let i=0;i<N;i+=50){const w=Array.from(R.subarray(Math.max(0,i-275),Math.min(N,i+325))).filter(v=>v>1e-5).sort((p,q)=>p-q);F.fill(w[Math.floor(w.length*.1)]||0,i,i+50)}
+  const loud=i=>R[i]>=Math.max(.0004,F[i]*2.2);
+  let s=0,sil=0,sp=0;const take=e=>{if(sp>=2)out.push({a:s*B,b:Math.min(x.length,e*B)});s=e;sil=0;sp=0;for(let j=e;j<i1;j++){if(loud(j)){sp++;sil=0}else sil++}};let i1=0;
+  for(let i=0;i<N;i++){i1=i+1;if(loud(i)){sp++;sil=0}else sil++;let n=i1-s;
+    if(!sp){if(n>10)s=i1-10;continue}
+    if(sil>=15||(sil>=7&&n>=70)||(sil>=3&&n>=130))take(i1);
+    else if(n>=190){let c=i1,l=1e9;for(let j=i1-60;j<i1-3;j++)if(R[j]<l){l=R[j];c=j+1}take(c)}}
+  i1=N;if(s<N)take(N);
+  /* هم‌سطح کردن بلندی: صدای ضعیف تا ۴۰ برابر تقویت می‌شود */
+  for(const o of out)o.get=()=>{const y=x.slice(o.a,o.b),f0=o.a/B,g=[];for(let i=f0;i*B<o.b;i++){let e=Math.max(F[i]*2,.0008);for(let j=Math.max(f0,i-4);j<=i+4&&j*B<o.b;j++)e=Math.max(e,R[j]);g.push(Math.min(40,.1/e))}
+    for(let i=0;i<y.length;i++){const p=i/B-.5,j=Math.max(0,Math.min(g.length-1,Math.floor(p))),k=Math.min(g.length-1,j+1),f=Math.max(0,Math.min(1,p-j)),v=y[i]*(g[j]*(1-f)+g[k]*f);y[i]=Math.abs(v)>.7?Math.sign(v)*(.7+.3*Math.tanh((Math.abs(v)-.7)/.3)):v}return y};
+  return out}
 async function decode(blob){const a=await new OfflineAudioContext(1,1,16000).decodeAudioData(await blob.arrayBuffer()),o=new Float32Array(a.length),C=a.numberOfChannels;for(let c=0;c<C;c++){const d=a.getChannelData(c);for(let i=0;i<o.length;i++)o[i]+=d[i]/C}return o}
-window.ASR={MODELS,load,run,cutter,tap,decode,ready:()=>ready,ok:!!(window.WebAssembly&&window.Worker&&window.AudioContext)};
+window.ASR={MODELS,load,run,split,decode,ready:()=>ready,ok:!!(window.WebAssembly&&window.Worker&&window.AudioContext)};
 })();
