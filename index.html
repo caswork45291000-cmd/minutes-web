@@ -237,15 +237,18 @@ const norm=j=>({subject:str(j?.subject),summary:str(j?.summary),items:[...arr(j?
 const parse=t=>{t=str(t);const a=t.indexOf('{'),b=t.lastIndexOf('}');const j=JSON.parse(t.slice(a,b+1).replace(/[\u200e\u200f\ufeff]/g,''));if(!j||typeof j!=='object'||!('items'in j||'summary'in j||'tasks'in j))throw Error('shape');return j};
 const prompt=x=>RULES+SHAPE+'عنوان: '+(x.title||'نامشخص')+'\nتاریخ: '+x.date+'\nحاضران: '+(x.people||'نامشخص')+'\n\nمتن جلسه:\n'+plain(x);
 class AiErr extends Error{}
-async function gemini(text,signal){let last='';
-  for(const mod of['gemini-flash-latest','gemini-flash-lite-latest'])for(let k=0;k<2;k++){let r;
-    try{r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+mod+':generateContent',{method:'POST',signal,headers:{'content-type':'application/json','x-goog-api-key':ls.get('gkey')},body:JSON.stringify({contents:[{role:'user',parts:[{text}]}],generationConfig:{responseMimeType:'application/json',maxOutputTokens:60000}})})}
-    catch(e){if(signal.aborted)throw e;throw new AiErr('به Gemini وصل نشد. اینترنت یا فیلترشکن را بررسی کنید و دوباره بزنید.')}
-    const j=await r.json().catch(()=>({}));if(r.ok){const c=j.candidates?.[0],t=arr(c?.content?.parts).filter(p=>!p.thought).map(p=>str(p.text)).join('');if(t&&c.finishReason!=='MAX_TOKENS')return t;last='پاسخ کامل نبود.';continue}
+const MODS=['gemini-flash-latest','gemini-flash-lite-latest','gemini-3.5-flash','gemini-2.5-flash'];
+/* اگر یک مدل شلوغ باشد یا دیر جواب بدهد، مدل بعدی امتحان می‌شود */
+async function gemini(text,signal){let last='';const say=t=>{last=t;if($('aj'))$('aj').textContent=t+' مدل دیگری از Gemini امتحان می‌شود…'};
+  for(let i=0;i<MODS.length*2;i++){if(i===MODS.length)await new Promise(z=>setTimeout(z,3000));if(signal.aborted)throw Error('stop');const c=new AbortController(),off=()=>c.abort(),to=setTimeout(off,Math.min(240,40+text.length/1000)*1000);signal.addEventListener('abort',off);let r,j;
+    try{r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+MODS[i%MODS.length]+':generateContent',{method:'POST',signal:c.signal,headers:{'content-type':'application/json','x-goog-api-key':ls.get('gkey')},body:JSON.stringify({contents:[{role:'user',parts:[{text}]}],generationConfig:{responseMimeType:'application/json',maxOutputTokens:60000}})});j=await r.json().catch(e=>{if(c.signal.aborted)throw e;return{}})}
+    catch(e){if(signal.aborted)throw e;if(c.signal.aborted){say('Gemini دیر جواب داد.');continue}throw new AiErr('به Gemini وصل نشد. اینترنت یا فیلترشکن را بررسی کنید و دوباره بزنید.')}
+    finally{clearTimeout(to);signal.removeEventListener('abort',off)}
+    if(r.ok){const q=j.candidates?.[0],t=arr(q?.content?.parts).filter(p=>!p.thought).map(p=>str(p.text)).join('');if(t&&q.finishReason!=='MAX_TOKENS')return t;say('پاسخ کامل نبود.');continue}
     const e=str(j.error?.message);if(/API key|API_KEY/i.test(e+JSON.stringify(j.error?.details||''))||r.status===401||r.status===403)throw new AiErr('کلید Gemini پذیرفته نشد. آن را در تنظیمات بررسی کنید.');
     if(/location/i.test(e))throw new AiErr('Gemini از کشور فعلی اینترنت شما پشتیبانی نمی‌کند. فیلترشکن را عوض کنید یا روش کپی را بزنید.');
-    last=r.status===429?'سقف استفادهٔ رایگان Gemini پر شده است. کمی بعد دوباره بزنید.':'Gemini الان جواب نداد ('+fa(r.status)+').';if(r.status===429||r.status===404)break;await new Promise(z=>setTimeout(z,2500))}
-  throw new AiErr(last)}
+    say(r.status===429?'سقف استفادهٔ رایگان Gemini پر شده است.':r.status===503?'Gemini الان شلوغ است.':'Gemini جواب نداد ('+fa(r.status)+').')}
+  throw new AiErr(last+' چند دقیقه بعد دوباره بزنید.')}
 function setMin(x,j){if(x.min)x.prev=x.min;x.min=norm(j);if(!x.title)x.title=str(j.title).slice(0,120);save(x);flush();if(m===x){tab='min';note('');draw();scrollTo(0,0)}}
 async function make(force){if(busy||job||want)return;const x=m;if(!x.segs.length)return;if(!ls.get('gkey')||force==='copy'){askAi();return}
   const c=busy=new AbortController();drawMin();ui();awake();
@@ -275,7 +278,7 @@ function askAi(){const x=m,p=prompt(x),long=p.length>30000,ta=el('textarea',{row
 /* ---- برگهٔ صورتجلسه ---- */
 const byOwner=n=>{const o=new Map();for(const t of n.tasks){const k=t.owner.trim();if(!o.has(k))o.set(k,[]);o.get(k).push(t)}return[...o].sort((a,b)=>!a[0]-!b[0])};
 function drawMin(){const T=$('minTop'),p=$('sheet'),n=m.min;T.replaceChildren();p.replaceChildren();
-  if(busy&&!$('s-min').dataset.fix)T.append(el('div',{className:'job'},el('b',{textContent:'در حال نوشتن صورتجلسه…'}),el('progress',{}),el('p',{className:'small',textContent:'برای جلسهٔ طولانی چند دقیقه طول می‌کشد. صفحه را باز نگه دارید.'}),el('button',{textContent:'لغو',onclick:()=>busy?.abort()})));
+  if(busy&&!$('s-min').dataset.fix)T.append(el('div',{className:'job'},el('b',{textContent:'در حال نوشتن صورتجلسه…'}),el('progress',{}),el('p',{id:'aj',className:'small',textContent:'برای جلسهٔ طولانی چند دقیقه طول می‌کشد. صفحه را باز نگه دارید.'}),el('button',{textContent:'لغو',onclick:()=>busy?.abort()})));
   if(!n){if(busy)return;const rec=left(m).length,ok=m.segs.length;T.append(el('div',{className:'start'},el('p',{textContent:ok?'صورتجلسه با این بخش‌ها ساخته می‌شود: موضوع جلسه، گفته‌ها و تصمیم هر مورد، نتیجهٔ جلسه و وظیفهٔ هر نفر.':want?'ضبط ادامه دارد. اول ضبط را تمام کنید.':rec?'اول باید متن جلسه نوشته شود.':'هنوز صدایی ضبط نشده است.'}),
       el('button',{className:'big',id:'mk',textContent:ok?'ساختن صورتجلسه و خلاصه':want||!rec?'رفتن به ضبط':'نوشتن متن جلسه',onclick:()=>ok?make():want||!rec?go('rec'):goRaw()})));return}
   const re=()=>{save();drawMin()},add=(t,f)=>el('button',{className:'bare noprint',textContent:t,onclick:()=>{f();re()}}),list=(a,ph)=>a.map((v,i)=>el('div',{className:'li'},edit(v,ph,q=>a[i]=q),xb(()=>{a.splice(i,1);re()})));
