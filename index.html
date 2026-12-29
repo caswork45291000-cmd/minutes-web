@@ -205,10 +205,20 @@ async function record(){
     mr.ondataavailable=e=>{if(T)T.blobs.push(e.data);else if(e.data.size)tx('audio','readwrite',o=>o.add({mid,part,blob:e.data})).catch(()=>note('حافظهٔ مرورگر پر است و صدا ذخیره نمی‌شود؛ متن همچنان نوشته می‌شود.',1))};
     mr.start(5000);if(!T)save();
     ac=new AudioContext();an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(s).connect(an);if(T)T.meter=true;return true}
-  catch(e){return false}
+  catch(e){micE=str(e.name)+' '+str(e.message);return false}
 }
+/* گوشی: اول خود صفحه اجازهٔ میکروفون را می‌گیرد و آزاد می‌کند، بعد تشخیص گفتار شروع می‌شود */
+let micE='';
+async function askMic(){if(!navigator.mediaDevices?.getUserMedia){micE='NoApi';return}try{const s=await navigator.mediaDevices.getUserMedia({audio:true});s.getTracks().forEach(t=>t.stop());await new Promise(r=>setTimeout(r,300))}catch(e){micE=str(e.name)+' '+str(e.message)}}
+const INAPP=/; wv\)|FBAN|FBAV|Instagram|Telegram/i.test(navigator.userAgent);
+const micMsg=()=>{
+  if(/^NotFound/.test(micE))return MOB?'میکروفونی روی این گوشی پیدا نشد.':'هیچ میکروفونی روی این کامپیوتر پیدا نشد، برای همین پنجرهٔ اجازه باز نمی‌شود. هدست یا میکروفون را وصل کنید و در ویندوز از Settings > System > Sound > Input ببینید فعال باشد. بعد دوباره امتحان کنید.';
+  if(/^NoApi/.test(micE)||INAPP)return 'این صفحه داخل یک برنامهٔ دیگر باز شده و اینجا میکروفون در دسترس نیست. لینک را کپی کنید و مستقیم در '+(/iPhone|iPad/.test(navigator.userAgent)?'Safari':'Chrome')+' باز کنید.';
+  if(/^NotAllowed/.test(micE))return /system/i.test(micE)?(MOB?'خود گوشی به مرورگر اجازهٔ میکروفون نداده است. در تنظیمات گوشی، بخش برنامه‌ها، Chrome، مجوزها، میکروفون را روشن کنید.':'ویندوز به مرورگر اجازهٔ میکروفون نداده است. در Settings > Privacy & security > Microphone دسترسی برنامه‌ها را روشن کنید.'):'اجازهٔ میکروفون برای این صفحه بسته است. روی نماد کنار نشانی صفحه بزنید، Permissions را باز کنید، Microphone را روی Allow بگذارید و صفحه را تازه کنید.';
+  if(/^NotReadable/.test(micE))return 'برنامهٔ دیگری میکروفون را گرفته است. آن را ببندید و دوباره امتحان کنید.';
+  return ''};
 async function startRec(){
-  if(want||starting)return;note('');starting=true;
+  if(want||starting)return;note('');starting=true;micE='';
   const pick=$('engine').value,useDict=dict&&pick!=='speech'&&(pick==='dict'||forceDict||!SR||st.speech==='unavailable');
   if(!useDict&&(!SR||st.speech==='unavailable')){starting=false;note(CHROME+' اینجا می‌توانید متن را بچسبانید و صورتجلسه بگیرید.',1);return}
   want=true;peak=0;mode=useDict?'dict':'speech';fails=0;last=performance.now();ui();
@@ -218,7 +228,7 @@ async function startRec(){
   else{
     if(perms&&(MOB?['speech']:['speech','microphone']).some(k=>!/^(granted|allowed)$/.test(st[k]))){try{await perms.request(MOB?['speech']:['microphone','speech']);for(const k in st)st[k]=str(await perms.state(k))}catch{}}
     starting=false;if(!want)return;
-    const ok=!MOB&&await record();if(!want)return;speech();if(!ok&&!testing)note(MOB?'روی گوشی فقط متن نوشته می‌شود و فایل صدا ضبط نمی‌شود. صفحه را روشن و باز نگه دارید.':'متن نوشته می‌شود، ولی فایل صدا در این مرورگر ضبط نمی‌شود.')}
+    const ok=!MOB&&await record();if(MOB&&!perms)await askMic();if(!want)return;const bad=micMsg();if(bad){if(testing)testing.err=micE;await stopRec();note(bad,1);return}speech();if(!ok&&!testing)note(MOB?'روی گوشی فقط متن نوشته می‌شود و فایل صدا ضبط نمی‌شود. صفحه را روشن و باز نگه دارید.':'متن نوشته می‌شود، ولی فایل صدا در این مرورگر ضبط نمی‌شود.')}
   if(!want)return;
   last=performance.now();let secs=0,quiet=false;tick=setInterval(()=>{const n=performance.now(),d=(n-last)/1000;last=n;secs+=d;if(!testing)m.dur+=d;$('clock').textContent=hms(testing?secs:m.dur);
     if(an&&!quiet&&secs>8&&peak<.04){quiet=true;note('صدای میکروفون خیلی ضعیف است. نزدیک‌تر صحبت کنید یا در تنظیمات صدای ویندوز، میکروفون درست را پیش‌فرض کنید.',1)}},500);
