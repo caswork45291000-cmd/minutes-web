@@ -31,7 +31,7 @@ label{font-size:14px;display:block}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.chips button{border-color:var(--ink);padding:4px 14px}
 [aria-pressed=true],[aria-selected=true]{background:var(--ink);color:var(--bg);font-weight:700}
 .tabs{border-bottom:2px solid var(--line);padding-bottom:12px}
-#note{background:var(--soft);padding:12px 16px;border-radius:10px;margin-bottom:14px}#note.err{color:var(--err)}
+#note{position:sticky;top:8px;z-index:5;border:2px solid var(--line);background:var(--soft);padding:12px 16px;border-radius:10px;margin-bottom:14px}#note.err{color:var(--err)}
 .seg{display:grid;grid-template-columns:56px 130px minmax(0,1fr) 44px;gap:8px;align-items:start;border-bottom:1px solid var(--line);padding:6px 0}
 .seg time{font-size:14px;color:var(--mut);padding-top:9px}
 [contenteditable]{padding:8px;border-radius:8px;overflow-wrap:anywhere;white-space:pre-wrap;min-height:44px}
@@ -198,7 +198,7 @@ function speech(){
     setTimeout(()=>{if(want&&rec===r)speech()},Math.min((MOB&&!fails?40:200)*2**fails,8000))};
   try{r.start()}catch(e){lg('!start '+e.name)}
 }
-let mobTry=0,asked=false,log=[],log0=0;const lg=k=>{if(log.length<60)log.push(k+'@'+(Date.now()-log0))};
+let mobTry=0,asked=false,seg0=0,log=[],log0=0;const lg=k=>{if(log.length<60)log.push(k+'@'+(Date.now()-log0))};
 async function record(){
   if(!navigator.mediaDevices?.getUserMedia||!W.MediaRecorder||st.microphone==='unavailable')return false;
   try{const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}});
@@ -220,7 +220,7 @@ const micMsg=()=>{
   if(/^NotReadable/.test(micE))return 'برنامهٔ دیگری میکروفون را گرفته است. آن را ببندید و دوباره امتحان کنید.';
   return ''};
 async function startRec(){
-  if(want||starting)return;note('');starting=true;micE='';mobTry=0;asked=false;log=[];log0=Date.now();
+  if(want||starting)return;note('');starting=true;micE='';mobTry=0;asked=false;seg0=m.segs.length;log=[];log0=Date.now();
   const pick=$('engine').value,useDict=dict&&pick!=='speech'&&(pick==='dict'||forceDict||!SR||st.speech==='unavailable');
   if(!useDict&&(!SR||st.speech==='unavailable')){starting=false;note(CHROME+' اینجا می‌توانید متن را بچسبانید و صورتجلسه بگیرید.',1);return}
   want=true;peak=0;mode=useDict?'dict':'speech';fails=0;last=performance.now();ui();
@@ -236,12 +236,13 @@ async function startRec(){
     if(an&&!quiet&&secs>8&&peak<.04){quiet=true;note('صدای میکروفون خیلی ضعیف است. نزدیک‌تر صحبت کنید یا در تنظیمات صدای ویندوز، میکروفون درست را پیش‌فرض کنید.',1)}},500);
   wave();try{wake=await navigator.wakeLock.request('screen')}catch{}
 }
+const why=()=>{const l=log.join(' ');return/!network/.test(l)?'مرورگر به سرویس تبدیل گفتار گوگل وصل نشد. اینترنت یا فیلترشکن را عوض کنید.':/!language/.test(l)?'این مرورگر فارسی را پشتیبانی نمی‌کند.':/speechstart/.test(l)?'صدا شنیده شد، ولی سرویس تبدیل گفتار متنی برنگرداند.':'مرورگر صدای صحبتی نشنید.'};
 async function stopRec(){
   if(!want)return;want=false;clearInterval(tick);ui();
   const r=rec;if(mode==='speech'&&r){await new Promise(d=>{const t=setTimeout(d,1500);const o=r.onend;r.onend=()=>{o();clearTimeout(t);d()};try{r.stop()}catch{d()}});if(partial)addSeg(partial);rec=null}
   if(mode==='dict'){try{await dict.stop()}catch{}}
   if(mr&&mr.state!=='inactive')await new Promise(d=>{mr.onstop=d;mr.stop()});
-  stream?.getTracks().forEach(t=>t.stop());ac?.close();stream=mr=ac=an=null;try{wake?.release()}catch{}wake=null;partial='';if(testing){const T=testing;testing=null;$('clock').textContent=hms(m.dur);await finishTest(T);ui();return}live();save();setTimeout(audio,300);
+  stream?.getTracks().forEach(t=>t.stop());ac?.close();stream=mr=ac=an=null;try{wake?.release()}catch{}wake=null;partial='';if(testing){const T=testing;testing=null;$('clock').textContent=hms(m.dur);await finishTest(T);ui();return}if(mode==='speech'&&m.segs.length===seg0&&$('note').className!=='err')note('هیچ متنی از گفتار نوشته نشد. '+why()+' از این پیام عکس بگیرید و بفرستید. کد: '+(log.slice(-8).join(' ')||'خالی'),1);live();save();setTimeout(audio,300);
 }
 function wave(){const c=$('wave'),g=c.getContext('2d'),hist=[],buf=new Uint8Array(512),still=matchMedia('(prefers-reduced-motion:reduce)').matches;let k=0;
   const f=()=>{if(!want){g.clearRect(0,0,c.width,c.height);return}requestAnimationFrame(f);if(k++%(still?30:4))return;
@@ -296,7 +297,7 @@ const norm=j=>({summary:str(j?.summary),topics:arr(j?.topics).map(t=>({title:str
 const aiErr=e=>({not_granted:'اجازهٔ استفاده از هوش مصنوعی داده نشد. برای تهیهٔ صورتجلسه باید آن را بپذیرید.',sampling_disabled:'هوش مصنوعی برای این حساب در دسترس نیست.',rate_limited:'سقف استفادهٔ Claude پر شده است. کمی بعد دوباره امتحان کنید؛ متن جلسه محفوظ است.',session_expired:'نشست شما تمام شده است. دوباره وارد Claude شوید.',cancelled:'بسته شد. هر وقت خواستید دوباره امتحان کنید؛ متن جلسه محفوظ است.'}[e?.code]||'پاسخ کامل دریافت نشد. دوباره امتحان کنید؛ متن جلسه محفوظ است.');
 async function generate(){
   if(busy)return;if(want)await stopRec();
-  if(!m.segs.length){note('هنوز متنی نیست. جلسه را ضبط کنید یا متن را بچسبانید.',1);return}
+  if(!m.segs.length){note('هنوز هیچ متنی نوشته نشده، پس صورتجلسه‌ای ساخته نمی‌شود. اول ضبط را بزنید و ببینید هنگام صحبت متن نوشته می‌شود، یا متن را در کادر پایین بچسبانید.',1);return}
   const x=m,ctl=busy=new AbortController(),o={signal:ctl.signal};ui();
   const prog=t=>{if(m===x)note(t)};
   try{
