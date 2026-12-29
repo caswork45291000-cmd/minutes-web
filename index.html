@@ -176,16 +176,16 @@ async function addFile(f){if(want||job||busy)return;note('در حال خواند
   x.dur=pcm.length/16000;pcm=null;save(x);note('');if(m===x){draw();goRaw()}}
 
 /* ---- متن جلسه ---- */
-const acc=()=>ls.get('acc')||(MOB?'local':'localbig');
+const acc=()=>ls.get('acc')||'local';
 const left=x=>x.recs.filter(r=>!r.done);
 let mst={};
-const model=()=>new Promise((r,j)=>{const k=acc();ls.set('mload',k);const ok=()=>{ls.set('mload','');r()};mst={};ASR.load(k,d=>{if(d.fail){ls.set('mload','');mst={};j(Error(d.fail))}else{if(d.p)mst=d;if(d.ready)ok();jobUi()}});if(ASR.ready())ok()});
+const model=()=>new Promise((r,j)=>{const k=acc();ls.set('mload',k);const ok=()=>{ls.set('mload','');r()};mst={};ASR.load(k,d=>{if(d.fail){ls.set('mload','');mst={};j(Error(d.fail))}else{if(d.p!=null)mst=d;if(d.ready)ok();jobUi()}});if(ASR.ready())ok()});
 const spAt=(x,t)=>{let s='';for(const k of x.marks)if(k.t<=t)s=k.sp;return s};
 async function transcribe(){
   if(job||want||busy)return;const x=m,todo=left(x);if(!todo.length)return;
   if(!ASR.ok){note('این مرورگر نمی‌تواند متن بسازد. مرورگر را به‌روز کنید.',1);return}
-  const J=job={x,off:false,stop(){this.off=true},t:0,sec:0,all:todo.reduce((a,r)=>a+Math.max(1,r.d-r.pos),0),n:x.segs.length};note('');ui();awake();let bad=0;
-  try{await model();
+  const J=job={x,off:false,stop(){this.off=true;ls.set('mload','');this.q?.()},t:0,sec:0,all:todo.reduce((a,r)=>a+Math.max(1,r.d-r.pos),0),n:x.segs.length};note('');ui();awake();let bad=0;
+  try{await Promise.race([model(),new Promise(z=>J.q=z)]);
     for(const r of todo){if(J.off)break;const b=await partBlob(x.id,r.p);let pcm=null;try{if(b)pcm=await ASR.decode(b)}catch{}
       if(!pcm){bad++;r.done=1;J.sec+=r.d;save(x);continue}
       J.all+=pcm.length/16000-Math.max(1,r.d);r.d=pcm.length/16000;const cuts=ASR.split(pcm,x.marks.map(k=>k.t-r.t0)).filter(c=>c.a/16000>=r.pos-.01);let from=r.pos;
@@ -198,7 +198,7 @@ async function transcribe(){
   }catch(e){if(m===x)note('مدل فارسی آماده نشد یا نوشتن متن قطع شد. اینترنت یا فیلترشکن را بررسی کنید و دوباره «متن جلسه» را بزنید. صدا و متن قبلی محفوظ است. ('+str(e.message).slice(0,120)+')',1)}
   finally{job=null;await flush();if(!want)try{wake?.release()}catch{}ui();if(m===x)drawRaw()}}
 function jobUi(){if(!job||job.x!==m||!$('jp'))return;const J=job;
-  if(!ASR.ready()){$('jt').textContent='آماده کردن مدل فارسی'+(mst.p?' '+fa(mst.p)+'٪':'');$('jp').value=(mst.p||0)/100;$('js').textContent='بار اول '+(acc()==='local'?'۵۹':'۲۳۰')+' مگابایت دانلود می‌شود و روی دستگاه می‌ماند.';return}
+  if(!ASR.ready()){$('jt').textContent='آماده کردن مدل فارسی'+(mst.p?' '+fa(mst.p)+'٪':'');$('jp').value=(mst.p||0)/100;$('js').textContent=mst.wait?'اینترنت قطع شد. خودکار دوباره امتحان می‌شود و از همان‌جا ادامه می‌دهد.':'بار اول '+(acc()==='local'?'۵۹':'۲۳۰')+' مگابایت دانلود می‌شود و روی دستگاه می‌ماند.';return}
   const f=Math.min(1,J.sec/J.all);$('jt').textContent='در حال نوشتن متن '+fa(Math.floor(f*100))+'٪';$('jp').value=f;
   $('js').textContent=(J.sec>20?dur((J.all-J.sec)*J.t/1000/J.sec)+' مانده. ':'')+'صفحه را باز نگه دارید. اگر وسط کار بسته شد، از همان‌جا ادامه می‌دهد.'}
 const plain=x=>x.segs.map(s=>(s.sp?s.sp+': ':'')+s.x).join('\n');

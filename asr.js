@@ -12,10 +12,17 @@ function body(){
   const f32=new Float32Array(1),u32=new Uint32Array(f32.buffer);
   const half=v=>{f32[0]=v;const x=u32[0],s=x>>>16&0x8000,e=(x>>>23&255)-112;if(e<=0)return s;if(e>30)return s|0x7bff;const m=(x&0x7fffff)+0x1000;return s|((e<<10)+(m>>>13))};
   const unhalf=h=>{const e=h>>10&31,m=h&1023,v=e?(1+m/1024)*2**(e-15):m*2**-24;return h&0x8000?-v:v};
+  /* دانلود تکه‌تکه: هر تکه جدا ذخیره می‌شود، قطعی چند بار دوباره امتحان می‌شود و دفعهٔ بعد از همان‌جا ادامه پیدا می‌کند */
   async function get(u,big){let c=null;try{c=await caches.open('model-v1');const h=await c.match(u);if(h)return await h.arrayBuffer()}catch{}
-    const r=await fetch(u);if(!r.ok)throw Error('HTTP '+r.status);const tot=+r.headers.get('content-length')||big,rd=r.body.getReader(),a=[];let n=0;
-    for(;;){const{done,value}=await rd.read();if(done)break;a.push(value);n+=value.length;if(big)postMessage({p:Math.min(99,Math.floor(100*n/tot))})}
-    const b=new Blob(a);try{await c?.put(u,new Response(b))}catch{}return b.arrayBuffer()}
+    const S=big?4e6:1e9,a=[];let n=0,tot=0;
+    for(let i=0;!tot||n<tot;i++){const k=u+'?part='+i;let v=null,h=null;try{h=await c?.match(k)}catch{}
+      if(h){v=await h.arrayBuffer();tot=+h.headers.get('x-total')}
+      else for(let t=0;;t++){try{const r=await fetch(u,big?{headers:{range:'bytes='+n+'-'+(n+S-1)}}:{});if(!r.ok)throw Error('HTTP '+r.status);v=await r.arrayBuffer();tot=r.status===206?+r.headers.get('content-range')?.split('/')[1]||big:v.byteLength;
+          if(r.status===206&&v.byteLength!==Math.min(S,tot-n))throw Error('short');if(r.status===200&&n)throw Error('range');
+          if(big)try{await c?.put(k,new Response(v.slice(0),{headers:{'x-total':String(tot)}}))}catch{}break}
+        catch(e){if(t>=7)throw e;if(t)postMessage({p:tot?Math.floor(100*n/tot):0,wait:1});await new Promise(z=>setTimeout(z,Math.min(8000,500*2**t)))}}
+      a.push(v);n+=v.byteLength;if(big)postMessage({p:Math.min(99,Math.floor(100*n/tot))})}
+    const o=new Uint8Array(n);let p=0;for(const v of a){o.set(new Uint8Array(v),p);p+=v.byteLength}return o.buffer}
   async function load(d){importScripts(d.ort+'ort.wasm.min.js');ort.env.wasm.wasmPaths=d.ort;ort.env.wasm.numThreads=1;
     const J=b=>JSON.parse(new TextDecoder().decode(b));mel=J(await get(d.u+'mel_filters_slaney_80x257.json')).map(r=>{let a=r.findIndex(v=>v>0),z=r.length;while(z>a&&!(r[z-1]>0))z--;return[a,r.slice(a,z)]});
     tok=J(await get(d.u+'tokens.json')).tokens;const m=await get(d.u+d.f,d.mb*1e6);postMessage({p:100});S=await ort.InferenceSession.create(new Uint8Array(m),{executionProviders:['wasm']});postMessage({ready:1})}
