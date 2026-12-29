@@ -56,7 +56,7 @@ dialog{width:min(620px,94vw);border:0;border-radius:14px;background:var(--bg);co
   <label>عنوان جلسه<input id="title" autocomplete="off"></label>
   <label>تاریخ<input id="date" autocomplete="off"></label>
   <label>محل<input id="place" autocomplete="off"></label>
-  <label>حاضران (با ویرگول جدا کنید)<input id="people" autocomplete="off"></label>
+  <label>حاضران (با ویرگول یا «و» جدا کنید)<input id="people" autocomplete="off"></label>
   <label>روش نوشتن متن<select id="engine"><option value="local">روی همین دستگاه (پیشنهادی)</option><option value="localbig">روی همین دستگاه، دقیق‌تر (کامپیوتر)</option><option value="speech">سرویس زندهٔ مرورگر</option></select></label>
   <label>زبان گفتار<select id="lang"><option value="fa-IR">فارسی</option><option value="en-US">انگلیسی</option><option value="ar-SA">عربی</option><option value="tr-TR">ترکی</option></select></label>
  </div>
@@ -117,7 +117,7 @@ const ls={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v)
 const str=v=>v==null?'':String(v);
 const fresh=()=>({id:'m'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),title:'',date:today(),place:'',people:'',lang:'fa-IR',segs:[],min:null,prev:null,clean:'',dur:0,parts:0,updated:0});
 let m=fresh(), metas={}, tab='raw', speaker='', busy=null;
-const names=()=>m.people.split(/[,،؛;\n]/).map(s=>s.trim()).filter(Boolean);
+const names=()=>m.people.split(/[,،؛;\n]|\s+و\s+/).map(s=>s.trim()).filter(Boolean);
 const note=(t,err)=>{$('note').hidden=!t;$('note').textContent=t||'';$('note').className=err?'err':''};
 
 /* ---- ذخیره: IndexedDB روی همین دستگاه، و نسخهٔ خصوصی در پایگاه دادهٔ صفحه ---- */
@@ -181,10 +181,11 @@ let perms=null,dict=null,st={speech:'',microphone:''},forceDict=false,want=false
 })();
 const CHROME='برای تبدیل گفتار فارسی به متن، این صفحه را در مرورگر Chrome'+(MOB?' گوشی':'')+' باز کنید.';
 /* ---- متن روی همین دستگاه ---- */
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(MOB&&/Mac/.test(navigator.platform));let rb=[];
 let pend=[],left=0,cut=null,untap=null,mdl='',lerr='',base=0;
 const local=()=>W.ASR?.ok&&m.lang==='fa-IR'&&$('engine').value!=='speech';
 const lmsg=()=>mdl==='fail'?'':!ASR.ready()?'در حال آماده کردن مدل فارسی'+(mdl?' '+fa(mdl)+'٪':'')+'…'+(want?' ضبط ادامه دارد و متن بعد از آن نوشته می‌شود.':''):left&&!want?'در حال نوشتن متن… '+fa(left)+' بخش مانده':want?'در حال گوش دادن… متن چند ثانیه بعد از هر مکث نوشته می‌شود.':'';
-const loadM=()=>ASR.load($('engine').value,d=>{if(d.fail){mdl='fail';lerr=d.fail;note('مدل فارسی آماده نشد. اینترنت یا فیلترشکن را بررسی کنید و دوباره ضبط را بزنید. صدای ضبط‌شده محفوظ است. ('+d.fail+')',1)}else if(d.p)mdl=d.p;live()});
+const loadM=()=>ASR.load($('engine').value,d=>{if(d.fail){ls.set('mload','');mdl='fail';lerr=d.fail;note('مدل فارسی آماده نشد. اینترنت یا فیلترشکن را بررسی کنید و دوباره ضبط را بزنید. صدای ضبط‌شده محفوظ است. ('+d.fail+')',1)}else if(d.p){mdl=d.p;if(d.p===100)ls.set('mload','1')}if(d.ready)ls.set('mload','');live()});
 const emit=(x,t)=>{const T=testing,sp=speaker,at=base+t,sec=Math.round(x.length/16000);left++;pend.push(ASR.run(x).then(d=>{log.push('asr'+sec+'s@'+d.ms);if(T){if(d.x)T.got.push(d.x)}else addSeg(d.x,sp,at)},e=>{lerr=e.message}).finally(()=>{left--;live()}))};
 const drain=async()=>{while(pend.length){const p=pend;pend=[];await Promise.all(p)}live()};
 async function fromFile(b){if(want||left)return;note('');lerr='';mdl='';loadM();base=0;tab='raw';ui();const n0=m.segs.length;try{note('در حال خواندن فایل صدا…');const x=await ASR.decode(b);note('');const c=ASR.cutter(emit);for(let i=0;i<x.length;i+=160000)c.add(x.slice(i,i+160000));c.cut();if(m.dur<x.length/16000)m.dur=x.length/16000}catch{note('این فایل صدا خوانده نشد. فایل m4a، mp3، wav یا webm انتخاب کنید.',1);return}
@@ -210,14 +211,15 @@ function speech(){
   try{r.start()}catch(e){lg('!start '+e.name)}
 }
 let mobTry=0,asked=false,seg0=0,log=[],log0=0;const lg=k=>{if(log.length<60)log.push(k+'@'+(Date.now()-log0))};
+let aq=Promise.resolve();
 async function record(){
   if(!navigator.mediaDevices?.getUserMedia||!W.MediaRecorder||st.microphone==='unavailable')return false;
   try{const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}});
     if(!want){s.getTracks().forEach(t=>t.stop());return false}
     stream=s;const T=testing,mid=m.id,part=T?0:m.parts++;mr=new MediaRecorder(s,{audioBitsPerSecond:32000});if(T)T.mic=s.getAudioTracks()[0]?.label||'';
-    mr.ondataavailable=e=>{if(T)T.blobs.push(e.data);else if(e.data.size)tx('audio','readwrite',o=>o.add({mid,part,blob:e.data})).catch(()=>note('حافظهٔ مرورگر پر است و صدا ذخیره نمی‌شود؛ متن همچنان نوشته می‌شود.',1))};
+    rb=[];mr.ondataavailable=e=>{if(mode==='local'&&e.data.size)rb.push(e.data);if(T)T.blobs.push(e.data);else if(e.data.size)aq=aq.then(()=>e.data.arrayBuffer()).then(buf=>tx('audio','readwrite',o=>o.add({mid,part,buf,type:e.data.type}))).catch(()=>note('حافظهٔ مرورگر پر است و صدا ذخیره نمی‌شود؛ متن همچنان نوشته می‌شود.',1))};
     mr.start(5000);if(!T)save();
-    try{ac=new AudioContext(mode==='local'?{sampleRate:16000}:{})}catch{ac=new AudioContext()}ac.resume?.();an=ac.createAnalyser();an.fftSize=512;let src;try{src=ac.createMediaStreamSource(s)}catch{ac.close();ac=new AudioContext();an=ac.createAnalyser();an.fftSize=512;src=ac.createMediaStreamSource(s)}src.connect(an);if(mode==='local'){base=T?0:m.dur;cut=ASR.cutter(emit);untap=ASR.tap(ac,src,x=>cut?.add(x))}if(T)T.meter=true;return true}
+    try{ac=new AudioContext(mode==='local'&&!IOS?{sampleRate:16000}:{})}catch{ac=new AudioContext()}ac.resume?.();an=ac.createAnalyser();an.fftSize=512;let src;try{src=ac.createMediaStreamSource(s)}catch{ac.close();ac=new AudioContext();an=ac.createAnalyser();an.fftSize=512;src=ac.createMediaStreamSource(s)}src.connect(an);if(mode==='local'){base=T?0:m.dur;cut=ASR.cutter(emit);untap=ASR.tap(ac,src,x=>cut?.add(x))}if(T)T.meter=true;return true}
   catch(e){micE=str(e.name)+' '+str(e.message);return false}
 }
 /* گوشی: اول خود صفحه اجازهٔ میکروفون را می‌گیرد و آزاد می‌کند، بعد تشخیص گفتار شروع می‌شود */
@@ -254,7 +256,7 @@ async function stopRec(){
   const r=rec;if(mode==='speech'&&r){await new Promise(d=>{const t=setTimeout(d,1500);const o=r.onend;r.onend=()=>{o();clearTimeout(t);d()};try{r.stop()}catch{d()}});if(partial)addSeg(partial);rec=null}
   if(mode==='dict'){try{await dict.stop()}catch{}}
   if(mr&&mr.state!=='inactive')await new Promise(d=>{mr.onstop=d;mr.stop()});
-  stream?.getTracks().forEach(t=>t.stop());ac?.close();stream=mr=ac=an=null;try{wake?.release()}catch{}wake=null;partial='';if(mode==='local'){live();ui();await drain();ui()}if(testing){const T=testing;if(lerr&&!T.err)T.err=lerr;testing=null;$('clock').textContent=hms(m.dur);await finishTest(T);ui();return}if(mode==='speech'&&m.segs.length===seg0&&$('note').className!=='err')note('هیچ متنی از گفتار نوشته نشد. '+why()+' از این پیام عکس بگیرید و بفرستید. کد: '+(log.slice(-8).join(' ')||'خالی'),1);if(mode==='local'&&m.segs.length===seg0&&!lerr&&!micE)note(peak<.04?'صدای میکروفون خیلی ضعیف بود و گفتاری شنیده نشد. نزدیک‌تر صحبت کنید.':'در این ضبط گفتاری پیدا نشد.',1);live();save();setTimeout(audio,300);
+  stream?.getTracks().forEach(t=>t.stop());ac?.close();stream=mr=ac=an=null;try{wake?.release()}catch{}wake=null;partial='';if(mode==='local'){live();ui();await drain();if(!lerr&&rb.length&&(testing?!testing.got.length:m.segs.length===seg0))try{const x=await ASR.decode(new Blob(rb,{type:rb[0].type})),c=ASR.cutter(emit);log.push('again'+Math.round(x.length/16000));c.add(x);c.cut();live();ui();await drain()}catch(e){log.push('!decode '+e.name)}rb=[];ui()}if(testing){const T=testing;if(lerr&&!T.err)T.err=lerr;testing=null;$('clock').textContent=hms(m.dur);await finishTest(T);ui();return}if(mode==='speech'&&m.segs.length===seg0&&$('note').className!=='err')note('هیچ متنی از گفتار نوشته نشد. '+why()+' از این پیام عکس بگیرید و بفرستید. کد: '+(log.slice(-8).join(' ')||'خالی'),1);if(mode==='local'&&m.segs.length===seg0&&!lerr&&!micE)note(peak<.04?'صدای میکروفون خیلی ضعیف بود و گفتاری شنیده نشد. نزدیک‌تر صحبت کنید.':'در این ضبط گفتاری پیدا نشد.',1);live();save();setTimeout(audio,300);
 }
 function wave(){const c=$('wave'),g=c.getContext('2d'),hist=[],buf=new Uint8Array(512),still=matchMedia('(prefers-reduced-motion:reduce)').matches;let k=0;
   const f=()=>{if(!want){g.clearRect(0,0,c.width,c.height);return}requestAnimationFrame(f);if(k++%(still?30:4))return;
@@ -352,9 +354,9 @@ function drawMin(){const p=$('p-min'),n=m.min;if(!n){p.replaceChildren(el('div',
    el('p',{className:'small',style:'margin-top:20px',textContent:'این متن را هوش مصنوعی از روی گفتار نوشته است. پیش از امضا، نام‌ها و عددها را بررسی کنید. روی هر بخش بزنید تا ویرایش شود.'}))}
 function drawClean(){const p=$('p-clean');if(!m.clean){p.replaceChildren(el('div',{className:'empty',textContent:'نسخهٔ ویرایش‌شدهٔ کل گفتگو پس از تهیهٔ صورتجلسه اینجا می‌آید.'}));return}
   p.replaceChildren(edit(m.clean,'متن مرتب‌شده',v=>m.clean=v))}
-async function audio(){const id=m.id,box=$('audio');let all=[];try{all=await tx('audio','readonly',s=>s.index('mid').getAll(id))||[]}catch{}if(id!==m.id)return;
+async function audio(){const id=m.id,box=$('audio');let all=[];await aq;try{all=await tx('audio','readonly',s=>s.index('mid').getAll(id))||[]}catch{}if(id!==m.id)return;
   box.querySelectorAll('audio').forEach(a=>URL.revokeObjectURL(a.src));box.replaceChildren();if(!all.length)return;
-  const by={};for(const a of all)(by[a.part]??=[]).push(a.blob);box.append(el('h2',{textContent:'فایل صدا'}));
+  const by={};for(const a of all)(by[a.part]??=[]).push(a.blob||new Blob([a.buf],{type:a.type}));box.append(el('h2',{textContent:'فایل صدا'}));
   const dl=await C?.use('downloads').catch(()=>null);
   Object.values(by).forEach((b,i)=>{const blob=new Blob(b,{type:b[0].type}),ext=/mp4/.test(b[0].type)?'m4a':'webm';box.append(el('audio',{controls:true,src:URL.createObjectURL(blob)}));if(W.ASR?.ok&&m.lang==='fa-IR')box.append(el('button',{textContent:'ساختن متن از این صدا',onclick:()=>fromFile(blob)}));
     if(dl)box.append(el('button',{textContent:'دریافت صدا'+(Object.keys(by).length>1?' '+fa(i+1):''),onclick:()=>dl.save({filename:fname()+'-'+(i+1)+'.'+ext,data:blob}).catch(dlErr)}))});
@@ -402,6 +404,6 @@ async function docx(){
   z.file('word/document.xml',X+'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'+body+'<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1200" w:right="1273" w:bottom="1200" w:left="1273" w:header="600" w:footer="600" w:gutter="0"/><w:bidi/></w:sectPr></w:body></w:document>');
   return z.generateAsync({type:'blob'})}
 async function word(){try{const d=await C?.use('downloads');if(!d)throw 0;await d.save({filename:fname()+'.docx',data:await docx()})}catch(e){dlErr(e)}}
-$('engine').value=ls.get('engine')||'local';if(!$('engine').value)$('engine').value='local';$('engine').onchange=()=>ls.set('engine',$('engine').value);$('pick').onclick=()=>$('file').click();$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)fromFile(f)};
+if(MOB){$('engine').replaceChildren($('engine').options[0]);$('engine').parentElement.hidden=true}if(ls.get('mload')){ls.set('mload','');setTimeout(()=>note('دفعهٔ قبل، آماده کردن مدل فارسی کامل نشد و صفحه بسته شد. برنامه‌های باز دیگر را ببندید و دوباره امتحان کنید. اگر تکرار شد، از همین پیام عکس بگیرید و بفرستید.',1),1500)}$('engine').value=ls.get('engine')||'local';if(!$('engine').value)$('engine').value='local';$('engine').onchange=()=>ls.set('engine',$('engine').value);$('pick').onclick=()=>$('file').click();$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)fromFile(f)};
 boot();byHash();
 }</script></body></html>
