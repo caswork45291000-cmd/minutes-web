@@ -39,12 +39,15 @@ function load(k,f){onp=f||onp;if(w&&key===k)return;w?.terminate();key=k;ready=fa
   w.postMessage({ort:ORT,...M})}
 const run=x0=>new Promise((r,j)=>{if(!w){j(Error('no model'));return}const x=new Float32Array(x0.length+9600);x.set(x0);cb[++id]=[r,j];w.postMessage({id,x},[x.buffer])});
 /* بریدن یک صدای کامل در مکث‌ها. آستانهٔ گفتار از نویز همان محیط حساب می‌شود تا صدای دور یا ضعیف سکوت حساب نشود */
-function split(x){const B=1600,N=Math.ceil(x.length/B),R=new Float32Array(N),F=new Float32Array(N),out=[];
+function split(x,marks=[]){const B=1600,N=Math.ceil(x.length/B),R=new Float32Array(N),F=new Float32Array(N),out=[];
   for(let i=0;i<N;i++){let e=0,k=0;for(let j=i*B;j<Math.min(x.length,i*B+B);j++,k++)e+=x[j]*x[j];R[i]=Math.sqrt(e/k)}
   for(let i=0;i<N;i+=50){const w=Array.from(R.subarray(Math.max(0,i-275),Math.min(N,i+325))).filter(v=>v>1e-5).sort((p,q)=>p-q);F.fill(w[Math.floor(w.length*.1)]||0,i,i+50)}
   const loud=i=>R[i]>=Math.max(.0004,F[i]*2.2);
   let s=0,sil=0,sp=0;const take=e=>{if(sp>=2)out.push({a:s*B,b:Math.min(x.length,e*B)});s=e;sil=0;sp=0;for(let j=e;j<i1;j++){if(loud(j)){sp++;sil=0}else sil++}};let i1=0;
+  /* عوض شدن گوینده: برش در کم‌صداترین لحظهٔ نزدیک به آن */
+  const M=new Set(marks.map(t=>Math.floor(t*10)+3));
   for(let i=0;i<N;i++){i1=i+1;if(loud(i)){sp++;sil=0}else sil++;let n=i1-s;
+    if(M.has(i)&&sp){let c=i1,l=1e9;for(let j=Math.max(s+1,i1-20);j<i1;j++)if(R[j]<=l){l=R[j];c=j+1}take(c);continue}
     if(!sp){if(n>10)s=i1-10;continue}
     if(sil>=15||(sil>=7&&n>=70)||(sil>=3&&n>=130))take(i1);
     else if(n>=190){let c=i1,l=1e9;for(let j=i1-60;j<i1-3;j++)if(R[j]<l){l=R[j];c=j+1}take(c)}}

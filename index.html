@@ -188,7 +188,7 @@ async function transcribe(){
   try{await model();
     for(const r of todo){if(J.off)break;const b=await partBlob(x.id,r.p);let pcm=null;try{if(b)pcm=await ASR.decode(b)}catch{}
       if(!pcm){bad++;r.done=1;J.sec+=r.d;save(x);continue}
-      J.all+=pcm.length/16000-Math.max(1,r.d);r.d=pcm.length/16000;const cuts=ASR.split(pcm).filter(c=>c.a/16000>=r.pos-.01);let from=r.pos;
+      J.all+=pcm.length/16000-Math.max(1,r.d);r.d=pcm.length/16000;const cuts=ASR.split(pcm,x.marks.map(k=>k.t-r.t0)).filter(c=>c.a/16000>=r.pos-.01);let from=r.pos;
       for(const c of cuts){if(J.off)break;const t0=performance.now(),q=await ASR.run(c.get()),end=c.b/16000,t=str(q.x).replace(/\s+/g,' ').trim();
         J.sec+=end-from;from=end;r.pos=end;J.t+=performance.now()-t0;
         if(t){const at=r.t0+c.a/16000,s={t:Math.floor(at),sp:spAt(x,r.t0+(c.a+c.b)/32000),x:t};x.segs.push(s);if(m===x){const low=innerHeight+scrollY>document.body.scrollHeight-220;$('segs').append(segRow(s));if(low&&tab==='raw')scrollTo(0,document.body.scrollHeight)}}
