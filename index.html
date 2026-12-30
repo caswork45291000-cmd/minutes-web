@@ -283,7 +283,7 @@ const prompt=(x,body)=>RULES+SHAPE+'عنوان: '+(x.title||'نامشخص')+'\n�
 class AiErr extends Error{}
 /* نشانی واسط؛ کلید آنجاست، نه اینجا. اگر کسی کلید خودش را ذخیره کرده باشد همان به کار می‌رود. */
 const RELAY=String(window.RELAY_URL||'').trim(),hasAi=()=>!!(RELAY||ls.get('gkey'));
-const MODS=['gemini-flash-latest','gemini-flash-lite-latest','gemini-3.5-flash','gemini-2.5-flash'],SRV=['Gemini','Gemini','Gemini','Gemini','Cerebras','Cerebras','OpenRouter','OpenRouter'];
+const MODS=['gemini-flash-latest','gemini-flash-lite-latest','gemini-3.5-flash','gemini-2.5-flash'],SRV=['Gemini','Gemini','Gemini','Gemini','Cerebras','Cerebras','OpenRouter','OpenRouter','Cohere','Mistral','OpenAI'];
 /* اگر یک مدل شلوغ باشد، دیر جواب بدهد یا سقفش پر شود، بعدی امتحان می‌شود؛ بعد از Gemini نوبت سرویس‌های پشتیبان واسط است */
 const off={};/* سرویس‌هایی که کلید ندارند یا کلیدشان خراب است، برای چند دقیقه کنار می‌روند */
 const isOff=k=>off[k]>Date.now();
