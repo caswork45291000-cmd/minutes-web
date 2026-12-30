@@ -85,7 +85,7 @@ dialog .top{display:flex;align-items:center;margin-bottom:12px}dialog h2{flex:1}
  <button id="rec">شروع ضبط</button><div class="row" id="ctl"><button id="pause" class="sec" hidden>توقف موقت</button><button id="again" class="sec" hidden>شروع دوبارهٔ ضبط</button></div><p id="recT"></p>
  <div id="who" hidden><p class="small">الان چه کسی صحبت می‌کند؟</p><div class="chips" id="chips"></div></div>
  <button id="next" class="big" hidden>متن جلسه</button>
- <button id="snd" class="sec" hidden>دانلود صدای جلسه</button>
+ <button id="snd" class="sec" hidden>دانلود صدای جلسه</button><p id="cl" class="small" role="status"></p>
  <button id="pick" class="sec">فایل صدای آماده دارم</button><input type="file" id="file" accept="audio/*,video/mp4,video/webm" hidden>
 </div></section>
 <section id="p-raw" hidden><div class="in"><div id="rawTop"></div><div id="segs"></div><div id="play" class="noprint" hidden></div><div id="rawEnd" class="noprint"></div></div></section>
@@ -117,18 +117,82 @@ const has=x=>x.segs.length||x.recs.length||x.title||x.min||x.people||x.place;
 const gone=new Set();let dirty=new Set(),timer=0;
 async function put(x){if(gone.has(x.id))return;try{await tx('meet','readwrite',s=>s.put(JSON.parse(JSON.stringify(x))))}catch{note('ذخیره روی این مرورگر ممکن نشد. پیش از بستن صفحه، خروجی بگیرید.',1)}}
 const flush=()=>{clearTimeout(timer);timer=0;const a=[...dirty];dirty.clear();return Promise.all(a.map(put))};
-function save(x=m){x.updated=Date.now();if(!has(x))return;dirty.add(x);if(x===m)ls.set('cur',x.id);if(!timer)timer=setTimeout(flush,800)}
+function save(x=m){x.updated=Date.now();if(!has(x))return;dirty.add(x);if(x===m)ls.set('cur',x.id);if(!timer)timer=setTimeout(flush,800);if(!want||paused)soon(6000)}
 /* صدای هر تکه با کلید جلسه و شمارهٔ تکه */
-async function partBlob(mid,p){let a=[];await tx('audio','readonly',s=>{const q=s.index('mid').openCursor(mid);q.onsuccess=()=>{const c=q.result;if(c){if(c.value.part===p)a.push(c.value);c.continue()}}});return a.length?new Blob(a.map(v=>v.blob||v.buf),{type:a[0].type||(a[0].blob&&a[0].blob.type)||''}):null}
+async function partLocal(mid,p){let a=[];await tx('audio','readonly',s=>{const q=s.index('mid').openCursor(mid);q.onsuccess=()=>{const c=q.result;if(c){if(c.value.part===p)a.push(c.value);c.continue()}}});return a.length?new Blob(a.map(v=>v.blob||v.buf),{type:a[0].type||(a[0].blob&&a[0].blob.type)||''}):null}
 async function load(id){let a=null;try{a=await tx('meet','readonly',s=>s.get(id))}catch{}if(!a)return null;const x={...fresh(),...a};
   if(!a.recs){/* جلسه‌های نسخهٔ قبل */x.recs=[];const ps=new Set();try{await tx('audio','readonly',s=>{const q=s.index('mid').openCursor(id);q.onsuccess=()=>{const c=q.result;if(c){ps.add(c.value.part);c.continue()}}})}catch{}[...ps].sort((p,q)=>p-q).forEach((p,i)=>x.recs.push({p,t0:i?x.dur:0,d:0,pos:0,done:x.segs.length?1:0}))}
   if(x.min)x.min=norm(x.min);if(x.prev)x.prev=norm(x.prev);return x}
-async function open(id){await stopRec();job?.stop();await flush();const x=await load(id);if(!x){note('این جلسه باز نشد.',1);return}m=x;speaker='';ls.set('cur',id);note('');tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
-async function drop(id){if(m.id===id){await stopRec();job?.stop();busy?.abort()}gone.add(id);if(m.id===id){m=fresh();tab='rec';ls.set('cur','');draw()}
+async function open(id){await stopRec();job?.stop();await flush();let x=await load(id);if(!x&&cOn()){note('در حال آوردن جلسه از فضای ابری…');try{if(await pull(id))x=await load(id)}catch{}}if(!x){note('این جلسه باز نشد. اینترنت را بررسی کنید و دوباره بزنید.',1);return}m=x;speaker='';ls.set('cur',id);note('');tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
+async function drop(id,own=true){if(own&&cOn()&&(CS[id]||cl.list?.some(x=>x.id===id))){ls.set('cdel',JSON.stringify([...new Set([...cdel(),id])]));soon(300)}delete CS[id];csave();if(m.id===id){await stopRec();job?.stop();busy?.abort()}gone.add(id);if(m.id===id){m=fresh();tab='rec';ls.set('cur','');draw()}
   try{await tx('meet','readwrite',s=>s.delete(id));await tx('audio','readwrite',s=>{const q=s.index('mid').openKeyCursor(id);q.onsuccess=()=>{const c=q.result;if(c){s.delete(c.primaryKey);c.continue()}}})}catch{note('پاک کردن کامل نشد. دوباره امتحان کنید.',1)}}
 
+/* ---- فضای ابری: نسخهٔ هر جلسه و تکه‌های صدا در گوگل‌درایو صاحب برنامه، تا در همهٔ دستگاه‌ها دیده شود ----
+   نسخهٔ محلی همیشه اصل کار است. هر جلسه شمارهٔ نسخه دارد؛ اگر در دو دستگاه هم‌زمان عوض شود، هر دو نسخه می‌ماند. */
+const CLOUD=String(window.CLOUD_URL||'').trim(),cOn=()=>!!(CLOUD&&ls.get('ctok'));
+const J0=(k,d)=>{try{return JSON.parse(ls.get(k))||d}catch{return d}},cdel=()=>arr(J0('cdel',[]));
+let CS=J0('cs',{}),cT=0,cTry=0;const csave=()=>ls.set('cs',JSON.stringify(CS));
+const cl={list:null,busy:false,again:false,err:'',up:'',draw:null};
+class CloudErr extends Error{}
+async function cloud(op,o={},ms=60000){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);let r;
+  try{r=await(await fetch(CLOUD,{method:'POST',signal:c.signal,headers:{'content-type':'text/plain'},body:JSON.stringify({op,token:ls.get('ctok'),...o})})).json()}catch{throw new CloudErr('net')}finally{clearTimeout(t)}
+  if(r.status===401){ls.set('ctok','');throw new CloudErr('auth')}return r}
+const must=async(op,o,ms,ok=[])=>{const r=await cloud(op,o,ms);if(r.status!==200&&!ok.includes(r.status))throw new CloudErr(r.status===507?'full':'busy');return r};
+const b64=b=>new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(f.result.slice(f.result.lastIndexOf(',')+1));f.onerror=()=>j(Error('read'));f.readAsDataURL(b)});
+const whereT=()=>cOn()?'صدا و متن جلسه‌ها روی این دستگاه و در گوگل‌درایو شما ذخیره می‌شود. ':'صدا و متن جلسه‌ها فقط روی همین دستگاه می‌ماند. ';
+const soon=ms=>{if(!cOn())return;clearTimeout(cT);cT=setTimeout(sync,ms)};
+/* تکه‌ای که روی این دستگاه نیست از فضای ابری می‌آید و همین‌جا می‌ماند */
+const inFly=new Map();
+async function partBlob(mid,p){const b=await partLocal(mid,p);if(b||!cOn()||!CS[mid])return b;const k=mid+':'+p;if(!inFly.has(k))inFly.set(k,(async()=>{
+    const r=await cloud('sound',{id:mid,p},180000);if(r.status!==200)throw new CloudErr(r.status===404?'later':'net');
+    const s=atob(r.b64),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
+    if(!await partLocal(mid,p))await tx('audio','readwrite',o=>o.add({mid,part:p,buf:u.buffer,type:r.type})).catch(()=>{});return new Blob([u],{type:r.type})})().finally(()=>inFly.delete(k)));return inFly.get(k)}
+const active=id=>m.id===id&&(want||starting||!!job||!!busy),typing=id=>m.id===id&&(document.activeElement?.isContentEditable||document.activeElement?.id==='title'||!!$('info')?.open);
+async function pull(id){const r=await must('get',{id},90000,[404]);if(r.status===404)return false;const j=JSON.parse(r.json);if(j.id!==id||active(id)||typing(id))return false;
+  gone.delete(id);await tx('meet','readwrite',s=>s.put(j));CS[id]={rev:r.rev,upd:j.updated,up:r.up};csave();if(m.id===id){m=await load(id);draw()}return true}
+/* تغییر هم‌زمان: نسخهٔ این دستگاه جدا نگه داشته می‌شود */
+async function fork(x){const y={...JSON.parse(JSON.stringify(x)),id:fresh().id,title:(x.title||'جلسهٔ بی‌نام')+' (نسخهٔ این دستگاه)',updated:Date.now()};
+  for(const r of arr(y.recs)){const b=await partBlob(x.id,r.p);if(b){const buf=await b.arrayBuffer();await tx('audio','readwrite',o=>o.add({mid:y.id,part:r.p,buf,type:b.type}))}}await tx('meet','readwrite',s=>s.put(y))}
+const readable=x=>[x.min&&asText(x),arr(x.segs).length&&'متن کامل جلسه\n'+x.segs.map(s=>'['+hms(s.t)+'] '+(s.sp?s.sp+': ':'')+s.x).join('\n')].filter(Boolean).join('\n\n');
+async function sync(){clearTimeout(cT);if(!cOn())return;if(cl.busy){cl.again=true;return}cl.busy=true;cl.again=false;cUi();let held=false;
+  try{await flush();CS=J0('cs',{});
+    for(const id of cdel()){await must('del',{id});delete CS[id];csave();ls.set('cdel',JSON.stringify(cdel().filter(i=>i!==id)))}
+    const L=await must('list'),R=new Map(L.meets.map(x=>[x.id,x])),del=new Set(L.del);cl.list=L.meets;cl.draw?.();
+    const all=(await tx('meet','readonly',s=>s.getAll())).sort((a,b)=>b.updated-a.updated);
+    for(const {id} of all){if(gone.has(id))continue;await flush();let x=await tx('meet','readonly',s=>s.get(id));if(!x)continue;let r=R.get(id),s=CS[id];
+      if(!r&&s&&del.has(id)&&x.updated<=s.upd){if(!active(id)&&!typing(id))await drop(id,false);continue}
+      if(r&&!s)s=r.updated>=x.updated?{rev:r.updated===x.updated?r.rev:0,upd:x.updated}:{rev:r.rev,upd:0};
+      const changed=!r||!s||x.updated>s.upd;
+      if(r&&s.rev<r.rev){if(active(id)||typing(id)){held=true;continue}if(changed){await fork(x);cl.again=true}await pull(id);if(changed&&m.id===id)note('این جلسه در دستگاه دیگری هم تغییر کرده بود. هر دو نسخه در «جلسه‌ها» هست.');continue}
+      if(changed){if(m.id===id&&(job||busy)){held=true}else{const q=await must('put',{id,base:r?r.rev:0,json:JSON.stringify(x),text:readable(x),meta:{title:x.title,date:x.date,dur:x.dur,n:arr(x.recs).length,min:!!x.min,txt:!!arr(x.segs).length,updated:x.updated}},120000,[409]);
+          if(q.status===409){cl.again=true;continue}CS[id]={rev:q.rev,upd:x.updated,up:q.up};csave();r={id,rev:q.rev,up:q.up,title:x.title,date:x.date,dur:x.dur,updated:x.updated};cl.list=[...cl.list.filter(z=>z.id!==id),r]}}
+      else CS[id]={...s,up:r.up};
+      if(!r)continue;const miss=arr(x.recs).filter(z=>!r.up.includes(z.p));let i=0;
+      for(const z of miss){i++;if(live&&m.id===id&&z.p===live.p||gone.has(id))continue;await aq;const b=await partLocal(id,z.p);if(!b)continue;
+        cl.up='در حال فرستادن صدا به فضای ابری، بخش '+fa(i)+' از '+fa(miss.length)+'. صفحه را باز نگه دارید.';cUi();if(!document.hidden)awake();
+        const q=await must('part',{id,p:z.p,type:b.type,b64:await b64(b)},240000,[404]);if(q.status===404){cl.again=true;break}r.up=q.up;CS[id]={...CS[id],up:q.up};csave();cl.draw?.()}
+      cl.up='';cUi()}
+    csave();cl.err='';cTry=0}
+  catch(e){cl.err=e.message==='auth'?'رمز فضای ابری را دوباره در تنظیمات وارد کنید.':e.message==='full'?'گوگل‌درایو پر است. جا باز کنید تا ذخیرهٔ ابری ادامه پیدا کند.':'به فضای ابری وصل نشد. خودکار دوباره امتحان می‌شود و چیزی از بین نمی‌رود.';if(cOn()){clearTimeout(cT);cT=setTimeout(sync,Math.min(300000,15000*2**cTry++))}}
+  finally{cl.busy=false;cl.up='';if(!want&&!job&&!busy)try{wake?.release()}catch{}cUi();cl.draw?.();if(cl.again&&!cl.err)soon(1000);else if(held)soon(20000)}}
+function cUi(){const c=CS[m.id],n=m.recs.length,ok=c&&m.updated<=c.upd&&m.recs.every(r=>arr(c.up).includes(r.p)),t=!cOn()?(cl.err&&CLOUD?cl.err:''):cl.up||cl.err||(n&&!want?ok?'این جلسه در فضای ابری ذخیره شد و در دستگاه‌های دیگر هم دیده می‌شود.':cl.busy?'در حال هماهنگ شدن با فضای ابری…':'':'');
+  $('cl').textContent=want&&!paused?'':t;const q=$('cl2');if(q)q.textContent=!cOn()?'':cl.up||cl.err||(cl.busy?'در حال هماهنگ شدن با فضای ابری…':'فضای ابری هماهنگ است.');$('cbox')?.fill?.();if($('where'))$('where').textContent=whereT()}
+/* بخش تنظیمات: ورود با یک رمز، فقط یک بار در هر دستگاه */
+function cloudBox(){const b=el('section',{id:'cbox'}),h=()=>el('h3',{textContent:'فضای ابری'});let mode='';
+  b.fill=()=>{const k=cOn()?'on':mode||'ask';if(b.dataset.k===k){if(k==='on')b.querySelector('#cst').textContent=cl.up||cl.err||(cl.busy?'در حال هماهنگ شدن…':'وصل است. جلسه‌ها در پوشهٔ «صورتجلسه‌ها» در گوگل‌درایو ذخیره می‌شوند.');return}b.dataset.k=k;
+    if(k==='on'){b.replaceChildren(h(),el('p',{id:'cst',className:'small',role:'status'}),el('div',{className:'row'},el('button',{textContent:'هماهنگ شدن الان',onclick:()=>sync()}),sure(el('button',{textContent:'قطع کردن این دستگاه'}),'مطمئنید؟ جلسه‌ها پاک نمی‌شوند.',()=>{ls.set('ctok','');clearTimeout(cT);cl.list=null;cl.err='';mode='login';cUi()})));b.fill();return}
+    const neu=k==='new',F=(id,l)=>el('label',{style:'margin-top:10px'},l,el('input',{id,type:'password',autocomplete:neu?'new-password':'current-password',dir:'ltr'})),msg=el('p',{id:'cmsg',className:'small',role:'status'});
+    const go=el('button',{className:'big',id:'clogin',style:'margin-top:12px',textContent:neu?'ساختن رمز و وصل شدن':'وصل کردن این دستگاه',disabled:k==='ask',onclick:async()=>{const v=$('cpass').value;msg.textContent='';
+      if(neu&&v.length<8){msg.textContent='رمز باید دست‌کم ۸ حرف باشد.';return}if(neu&&v!==$('cpass2').value){msg.textContent='دو رمز یکی نیستند.';return}if(!v)return;go.disabled=true;msg.textContent='در حال وصل شدن…';
+      try{const r=await cloud('login',{pass:v,create:neu});if(r.status===200){cl.err='';ls.set('ctok',r.token);cUi();sync();return}if(r.status===428||neu&&r.status===403){mode=neu?'login':'new';b.fill();return}
+        msg.textContent=r.status===403?'رمز درست نیست.':r.status===429?'چند بار رمز اشتباه وارد شده است. یک ساعت بعد دوباره امتحان کنید.':r.status===422?'رمز باید دست‌کم ۸ حرف باشد.':'فضای ابری جواب نداد. دوباره بزنید.'}catch{msg.textContent='به فضای ابری وصل نشد. اینترنت را بررسی کنید.'}go.disabled=false}});
+    b.replaceChildren(h(),el('p',{className:'small',textContent:neu?'یک رمز بسازید. با همین رمز، جلسه‌ها را در گوشی و کامپیوتر می‌بینید. رمز را به کسی ندهید؛ هر کس آن را داشته باشد همهٔ جلسه‌ها را می‌بیند.':'با رمز خودتان وصل شوید تا صدا و متن جلسه‌ها در همهٔ دستگاه‌ها دیده شود. در هر دستگاه فقط یک بار لازم است.'}),F('cpass',neu?'رمز تازه (دست‌کم ۸ حرف)':'رمز'),neu&&F('cpass2','تکرار رمز')||'',go,msg);
+    if(k==='ask')cloud('state').then(r=>{mode=r.set?'login':'new';b.fill()}).catch(()=>{mode='login';b.fill()})};
+  b.fill();return b}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)soon(500)});addEventListener('online',()=>soon(500));setInterval(()=>{if(!document.hidden&&!want)sync()},90000);
+
 /* ---- ضبط: صدا در تکه‌های چنددقیقه‌ای ذخیره می‌شود تا جلسهٔ چندساعته هم سالم بماند ---- */
-let want=false,starting=false,mr=null,stream=null,ac=null,an=null,wake=null,tick=0,last=0,peak=0,rms=0,cur=null,full=false,aq=Promise.resolve(),paused=false;
+let want=false,starting=false,mr=null,stream=null,ac=null,an=null,wake=null,tick=0,last=0,peak=0,rms=0,cur=null,full=false,aq=Promise.resolve(),paused=false,live=null;
 const micMsg=e=>{const n=str(e?.name),t=str(e?.message);
   if(n==='NotFoundError')return MOB?'میکروفونی روی این گوشی پیدا نشد.':'هیچ میکروفونی روی این کامپیوتر پیدا نشد. هدست یا میکروفون را وصل کنید، یا با گوشی ضبط کنید.';
   if(n==='NoApi'||/; wv\)|FBAN|FBAV|Instagram|Telegram/i.test(navigator.userAgent))return 'این صفحه داخل یک برنامهٔ دیگر باز شده و میکروفون در دسترس نیست. لینک را مستقیم در '+(IOS?'Safari':'Chrome')+' باز کنید.';
@@ -139,10 +203,11 @@ async function mic(){if(!navigator.mediaDevices?.getUserMedia||!W.MediaRecorder)
   try{ac?.close()}catch{}ac=an=null;try{ac=new AudioContext();ac.resume?.();an=ac.createAnalyser();an.fftSize=2048;ac.createMediaStreamSource(s).connect(an)}catch{an=null}
   return s}
 function part(){/* شروع یک تکهٔ تازه */
-  const x=m,r=cur={p:x.parts++,t0:x.dur,d:0,pos:0,done:0};x.recs.push(r);const q=mr=new MediaRecorder(stream,{audioBitsPerSecond:64000});
+  const x=m,r=cur=live={p:x.parts++,t0:x.dur,d:0,pos:0,done:0};x.recs.push(r);const q=mr=new MediaRecorder(stream,{audioBitsPerSecond:64000});
   q.ondataavailable=e=>{if(!e.data.size)return;const type=e.data.type||q.mimeType;aq=aq.then(()=>e.data.arrayBuffer()).then(buf=>tx('audio','readwrite',o=>o.add({mid:x.id,part:r.p,buf,type}))).catch(()=>{if(!full){full=true;note('حافظهٔ مرورگر پر است و صدا دیگر ذخیره نمی‌شود. ضبط را تمام کنید و جلسه‌های قدیمی را پاک کنید.',1)}})};
   q.start(5000);save(x)}
-const endPart=()=>new Promise(d=>{const q=mr;if(!q||q.state==='inactive'){d();return}const t=setTimeout(d,3000);q.onstop=()=>{clearTimeout(t);d()};q.stop()});
+const endPart=()=>{const r=live;return closeRec().then(()=>{aq.then(()=>{if(live===r)live=null})})};
+const closeRec=()=>new Promise(d=>{const q=mr;if(!q||q.state==='inactive'){d();return}const t=setTimeout(d,3000);q.onstop=()=>{clearTimeout(t);d()};q.stop()});
 const lost=()=>!stream||stream.getAudioTracks().every(t=>t.readyState==='ended')||!mr||mr.state==='inactive';
 async function revive(){/* تماس تلفنی یا قفل شدن گوشی میکروفون را قطع می‌کند؛ ضبط خودکار ادامه پیدا می‌کند */
   if(!want||paused||starting||document.hidden)return;starting=true;try{await endPart();stream?.getTracks().forEach(t=>t.stop());const s=await mic();if(!want){s.getTracks().forEach(t=>t.stop());return}stream=s;part();last=performance.now();note('ضبط چند لحظه قطع شده بود و دوباره ادامه پیدا کرد. ساعت '+fa(new Date().toTimeString().slice(0,5))+'.')}
@@ -158,7 +223,7 @@ async function startRec(){
     if(lost()){if(!busyR&&!starting)revive();return}
     if(!mute&&d<30){m.dur+=d;cur.d+=d;secs+=d}$('clock').textContent=hms(m.dur);
     if(Math.floor(secs)%10===0)save();
-    if(cur.d>PART&&!busyR&&(rms<Math.max(.003,peak*.08)||cur.d>PART+20)){busyR=true;try{await endPart();if(want&&!paused)part()}catch{}busyR=false}
+    if(cur.d>PART&&!busyR&&(rms<Math.max(.003,peak*.08)||cur.d>PART+20)){busyR=true;try{await endPart();if(want&&!paused)part();soon(1500)}catch{}busyR=false}
     if(an&&!quiet&&secs>10&&peak<.002){quiet=true;note('از میکروفون هیچ صدایی نمی‌رسد. میکروفون دستگاه را بررسی کنید.',1)}},500);
   wave();awake()}
 /* توقف موقت: صدا تا همین‌جا ذخیره می‌شود و میکروفون بی‌صدا می‌ماند تا گوشی دوباره اجازه نخواهد */
@@ -205,8 +270,8 @@ async function transcribe(){
         save(x);jobUi();await new Promise(z=>setTimeout(z))}
       if(!J.off){r.done=1;save(x)}}
     if(m===x&&!J.off){if(bad)note(fa(bad)+' تکه از صدا خوانده نشد. بقیهٔ متن نوشته شد.',1);else if(x.segs.length===J.n)note('در این صدا گفتاری پیدا نشد.',1)}
-  }catch(e){if(m===x)note('مدل فارسی آماده نشد یا نوشتن متن قطع شد. اینترنت یا فیلترشکن را بررسی کنید و دوباره «متن جلسه» را بزنید. صدا و متن قبلی محفوظ است. ('+str(e.message).slice(0,120)+')',1)}
-  finally{job=null;ls.set('mload','');await flush();if(!want)try{wake?.release()}catch{}ui();if(m===x)drawRaw()}}
+  }catch(e){if(e instanceof CloudErr){if(m===x)note(e.message==='later'?'صدای این جلسه هنوز کامل از دستگاه ضبط‌کننده به فضای ابری نرسیده است. برنامه را در آن دستگاه باز بگذارید و بعد دوباره بزنید.':'صدا از فضای ابری نیامد. اینترنت را بررسی کنید و دوباره بزنید.',1)}else if(m===x)note('مدل فارسی آماده نشد یا نوشتن متن قطع شد. اینترنت یا فیلترشکن را بررسی کنید و دوباره «متن جلسه» را بزنید. صدا و متن قبلی محفوظ است. ('+str(e.message).slice(0,120)+')',1)}
+  finally{job=null;ls.set('mload','');await flush();soon(800);if(!want)try{wake?.release()}catch{}ui();if(m===x)drawRaw()}}
 function jobUi(){if(!job||job.x!==m||!$('jp'))return;const J=job;
   if($('lite'))$('lite').hidden=ASR.ready()||acc()==='local';
   if(!ASR.ready()){$('jt').textContent='آماده کردن مدل فارسی'+(mst.p?' '+fa(mst.p)+'٪':'');$('jp').value=(mst.p||0)/100;$('js').textContent=mst.wait?'اینترنت قطع شد. خودکار دوباره امتحان می‌شود و از همان‌جا ادامه می‌دهد.':'بار اول '+(acc()==='local'?'۵۹':'۲۳۰')+' مگابایت دانلود می‌شود و روی دستگاه می‌ماند.';return}
@@ -239,7 +304,7 @@ function segRow(s){const sel=el('select',{ariaLabel:'گوینده'}),fill=()=>se
   const r=el('div',{className:'seg'},el('div',{className:'row'},el('button',{className:'t',textContent:hms(s.t),ariaLabel:'پخش از '+hms(s.t),onclick:()=>playAt(s.t)}),(names().length||s.sp)&&sel,el('span',{className:'grow'}),xb(()=>{m.segs.splice(m.segs.indexOf(s),1);r.remove();save()})),edit(s.x,'متن',v=>s.x=v));return r}
 /* پخش پیوستهٔ همهٔ تکه‌ها */
 let au=null,pi=-1;
-async function playPart(i,at=0,go=true){const r=m.recs[i];if(!r)return;const id=m.id,b=await partBlob(id,r.p).catch(()=>null);if(id!==m.id||!au)return;if(!b){note('صدای این بخش پیدا نشد.',1);return}pi=i;if(au.src)URL.revokeObjectURL(au.src);au.src=URL.createObjectURL(b);au.dataset.b=b.type;if(at)au.addEventListener('loadedmetadata',()=>{au.currentTime=at},{once:true});if($('pn'))$('pn').value=i;if(go)au.play().catch(()=>{})}
+async function playPart(i,at=0,go=true){const r=m.recs[i];if(!r)return;const id=m.id,b=await partBlob(id,r.p).catch(()=>null);if(id!==m.id||!au)return;if(!b){if(go)note(CS[id]?'صدای این بخش هنوز از فضای ابری نیامده است. اینترنت را بررسی کنید و دوباره بزنید.':'صدای این بخش پیدا نشد.',1);return}pi=i;if(au.src)URL.revokeObjectURL(au.src);au.src=URL.createObjectURL(b);au.dataset.b=b.type;if(at)au.addEventListener('loadedmetadata',()=>{au.currentTime=at},{once:true});if($('pn'))$('pn').value=i;if(go)au.play().catch(()=>{})}
 const playAt=t=>{let i=m.recs.findLastIndex(r=>r.t0<=t+.5);if(i<0)i=0;if(m.recs[i])playPart(i,Math.max(0,t-m.recs[i].t0))};
 async function drawPlay(){const p=$('play');if(au?.src)URL.revokeObjectURL(au.src);au=null;pi=-1;p.hidden=!m.recs.length;p.replaceChildren();if(p.hidden)return;au=el('audio',{controls:true});au.onended=()=>{if(m.recs[pi+1])playPart(pi+1)};
   if(m.recs.length>1)p.append(el('select',{id:'pn',ariaLabel:'بخش صدا',onchange:e=>playPart(+e.target.value)},...m.recs.map((r,i)=>el('option',{value:i,textContent:'صدا، بخش '+fa(i+1)+' از '+hms(r.t0)}))));p.append(au);if(!want)await playPart(0,0,false)}
@@ -356,7 +421,7 @@ function drawMin(){const T=$('minTop'),p=$('sheet'),n=m.min;T.replaceChildren();
    el('h2',{textContent:'وظیفهٔ هر نفر'}),...own.map(([k,ts])=>el('div',{className:'who'},Object.assign(edit(k,'مسئول تعیین نشد',v=>ts.forEach(t=>t.owner=v.trim())),{className:'nm'}),...ts.map(t=>el('div',{className:'task'},edit(t.task,'کار',v=>t.task=v),edit(t.due,'بدون مهلت',v=>t.due=v),xb(()=>{n.tasks.splice(n.tasks.indexOf(t),1);re()}))),add('افزودن کار',()=>n.tasks.push({task:'',owner:k,due:''})))),add('افزودن شخص',()=>n.tasks.push({task:'',owner:'شخص تازه',due:''})),
    ...(n.open.length?[el('h2',{textContent:'موضوع‌های بی‌تصمیم'}),...list(n.open,'موضوع')]:[]),
    el('p',{className:'small',style:'margin-top:24px',textContent:'این متن را هوش مصنوعی از روی گفتار نوشته است. پیش از امضا نام‌ها و عددها را بررسی کنید. روی هر بخش بزنید تا ویرایش شود.'}))}
-function asText(){const n=m.min,b=a=>a.filter(Boolean).map(x=>'- '+x).join('\n');return['صورتجلسه: '+(m.title||'بی‌نام'),'تاریخ: '+m.date,m.place&&'محل: '+m.place,m.people&&'حاضران: '+m.people,'\n۱. موضوع جلسه\n'+(n.subject||m.title),'\n۲. خلاصه\n'+n.summary,'\n۳. گفته‌ها و تصمیم‌ها\n'+n.items.map((t,i)=>fa(i+1)+') '+t.title+(t.said.some(Boolean)?'\n'+b(t.said):'')+'\nتصمیم: '+(t.decision||'تصمیمی گرفته نشد')).join('\n\n'),'\n۴. نتیجهٔ جلسه\n'+(n.result||'ثبت نشد'),'\n۵. وظیفهٔ هر نفر\n'+(byOwner(n).map(([k,ts])=>(k||'مسئول تعیین نشد')+':\n'+ts.filter(t=>t.task).map(t=>'- '+t.task+(t.due?' (مهلت: '+t.due+')':'')).join('\n')).join('\n')||'موردی ثبت نشد'),n.open.length&&'\n۶. موضوع‌های بی‌تصمیم\n'+b(n.open)].filter(Boolean).join('\n')}
+function asText(m_=m){const m=m_,n=m.min,b=a=>a.filter(Boolean).map(x=>'- '+x).join('\n');return['صورتجلسه: '+(m.title||'بی‌نام'),'تاریخ: '+m.date,m.place&&'محل: '+m.place,m.people&&'حاضران: '+m.people,'\n۱. موضوع جلسه\n'+(n.subject||m.title),'\n۲. خلاصه\n'+n.summary,'\n۳. گفته‌ها و تصمیم‌ها\n'+n.items.map((t,i)=>fa(i+1)+') '+t.title+(t.said.some(Boolean)?'\n'+b(t.said):'')+'\nتصمیم: '+(t.decision||'تصمیمی گرفته نشد')).join('\n\n'),'\n۴. نتیجهٔ جلسه\n'+(n.result||'ثبت نشد'),'\n۵. وظیفهٔ هر نفر\n'+(byOwner(n).map(([k,ts])=>(k||'مسئول تعیین نشد')+':\n'+ts.filter(t=>t.task).map(t=>'- '+t.task+(t.due?' (مهلت: '+t.due+')':'')).join('\n')).join('\n')||'موردی ثبت نشد'),n.open.length&&'\n۶. موضوع‌های بی‌تصمیم\n'+b(n.open)].filter(Boolean).join('\n')}
 const zipLib=()=>W.JSZip?Promise.resolve():new Promise((r,j)=>document.head.append(el('script',{src:'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',onload:r,onerror:j})));
 async function docx(){await zipLib();const get=async f=>{const r=await fetch(f);if(!r.ok)throw Error(f);return new Uint8Array(await r.arrayBuffer())};
   const[{build},logo,...fonts]=await Promise.all([import('./word.js?v=18'),get('logo.png'),get('Vazirmatn-FD-Regular.ttf'),get('Vazirmatn-FD-Bold.ttf')]);const n=m.min;
@@ -371,7 +436,7 @@ function chips(){const n=names();$('who').hidden=!want||paused||!n.length;$('chi
 function ui(){const r=$('rec'),sound=m.recs.length>0;r.textContent=want&&!paused?'پایان ضبط':sound?'ادامهٔ ضبط':'شروع ضبط';r.className=want&&!paused?'on':'';r.disabled=starting||resuming||!!busy;
   $('pause').hidden=!want;$('pause').textContent=paused?'پایان ضبط':'توقف موقت';$('pause').disabled=starting||resuming;$('again').hidden=want&&!paused||!sound;$('again').disabled=starting||resuming||!!busy;$('clock').textContent=hms(m.dur);
   $('recT').textContent=starting?'اجازهٔ میکروفون را تأیید کنید.':paused?'ضبط موقتاً متوقف است و صدا ذخیره شده. «شروع دوبارهٔ ضبط» از صفر شروع می‌کند و این ضبط هم می‌ماند.':want?'در حال ضبط. صفحه را باز و روشن نگه دارید. برای جلسهٔ طولانی گوشی را به شارژ بزنید.':sound?left(m).length?'صدا ذخیره شد. حالا «متن جلسه» را بزنید.':'متن این صدا نوشته شده است.':'دکمه را بزنید و گوشی را وسط میز بگذارید. پیش از ضبط به حاضران خبر دهید.';
-  $('next').hidden=want&&!paused||!sound;$('snd').hidden=want&&!paused||!sound;if(!sndBusy)$('snd').textContent='دانلود صدای جلسه';$('pick').hidden=want||sound;$('steps').style.visibility='';chips();
+  $('next').hidden=want&&!paused||!sound;$('snd').hidden=want&&!paused||!sound;if(!sndBusy)$('snd').textContent='دانلود صدای جلسه';$('pick').hidden=want||sound;$('steps').style.visibility='';chips();cUi();
   for(const t of['rec','raw','min']){$('p-'+t).hidden=t!==tab;if(t===tab)$('s-'+t).setAttribute('aria-current','step');else $('s-'+t).removeAttribute('aria-current')}
   if(tab==='raw')drawRaw()}
 function draw(){$('title').value=m.title;speaker='';ui();drawRaw();drawMin();drawPlay()}
@@ -382,11 +447,17 @@ $('next').onclick=async()=>{await stopRec();goRaw()};$('s-rec').onclick=()=>go('
 $('pick').onclick=()=>$('file').click();$('file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)addFile(f)};
 $('b-info').onclick=()=>{const f=(l,k)=>el('label',{style:'margin-top:10px'},l,el('input',{id:'i-'+k,value:m[k],autocomplete:'off',oninput:e=>{m[k]=e.target.value;save();if(k==='people')chips()}}));dlg('info','مشخصات جلسه',f('تاریخ','date'),f('محل','place'),f('حاضران (با ویرگول جدا کنید)','people'),el('label',{style:'margin-top:10px'},'نام‌های آشنا برای همهٔ جلسه‌ها',el('input',{id:'i-vocab',value:vocab().join('، '),autocomplete:'off',placeholder:'مثلاً نام خانوادگی خودتان',oninput:e=>ls.set('vocab',JSON.stringify(e.target.value.split(/[,،؛;]/).map(v=>v.trim()).filter(Boolean)))})),el('p',{className:'small',textContent:'اگر نام حاضران را بنویسید، هنگام ضبط می‌توانید با زدن نام هر نفر مشخص کنید چه کسی صحبت می‌کند. نام‌هایی که اینجا می‌نویسید، اگر در متن بد شنیده شده باشند هم درست می‌شوند.'}),el('button',{className:'big',textContent:'تأیید',onclick:()=>$('info').close()})).addEventListener('close',()=>{fixNames();drawRaw();drawMin()})};
 $('b-set').onclick=()=>{const c=el('input',{type:'checkbox',id:'accB',checked:acc()==='localbig'});c.disabled=!!job;c.onchange=()=>ls.set('acc',c.checked?'localbig':'local');
-  dlg('set','تنظیمات',el('label',{className:'sw'},el('span',{},'شنیدن دقیق‌تر کلمات',el('br'),el('span',{className:'small',textContent:MOB?'۲۳۰ مگابایت دانلود و حدود دو برابر زمان. روی گوشی‌های قدیمی ممکن است صفحه بسته شود؛ در آن صورت خودکار به حالت عادی برمی‌گردد.':'۲۳۰ مگابایت دانلود و حدود دو برابر زمان.'})),c),el('section',{},el('h3',{textContent:'هوش مصنوعی برای صورتجلسه'}),keyBox(e=>{e.textContent='کلید ذخیره شد.'})),
-   el('section',{},el('p',{className:'small',textContent:'صدا و متن جلسه‌ها فقط روی همین دستگاه می‌ماند. مرورگر ممکن است داده‌های صفحه‌ای را که مدتی باز نشده پاک کند، پس صورتجلسهٔ مهم را دریافت کنید.'+(IOS?' اگر صفحه را از دکمهٔ Share به Home Screen اضافه کنید، ماندگارتر است.':'')})))};
-$('b-list').onclick=async()=>{await flush();let a=[];try{a=await tx('meet','readonly',s=>s.getAll())||[]}catch{}a.sort((p,q)=>q.updated-p.updated);
-  const d=dlg('lst','جلسه‌ها',el('button',{className:'big',id:'new',textContent:'جلسهٔ تازه',onclick:async()=>{d.close();await stopRec();job?.stop();await flush();m=fresh();tab='rec';note('');ls.set('cur','');draw()}}),...a.map(x=>{const r=el('div',{className:'meet'},el('button',{onclick:()=>{d.close();if(x.id!==m.id)open(x.id)}},el('b',{textContent:x.title||'جلسهٔ بی‌نام'}),el('br'),el('span',{className:'small',textContent:x.date+(x.dur?'، '+hms(x.dur):'')+(x.id===m.id?'، باز است':'')})),sure(el('button',{textContent:'حذف'}),'حذف شود؟',()=>{r.remove();drop(x.id)}));return r}),!a.length&&el('p',{textContent:'هنوز جلسه‌ای ذخیره نشده است.',style:'margin-top:12px'}))};
+  dlg('set','تنظیمات',el('label',{className:'sw'},el('span',{},'شنیدن دقیق‌تر کلمات',el('br'),el('span',{className:'small',textContent:MOB?'۲۳۰ مگابایت دانلود و حدود دو برابر زمان. روی گوشی‌های قدیمی ممکن است صفحه بسته شود؛ در آن صورت خودکار به حالت عادی برمی‌گردد.':'۲۳۰ مگابایت دانلود و حدود دو برابر زمان.'})),c),CLOUD&&cloudBox(),el('section',{},el('h3',{textContent:'هوش مصنوعی برای صورتجلسه'}),keyBox(e=>{e.textContent='کلید ذخیره شد.'})),
+   el('section',{},el('p',{className:'small'},el('span',{id:'where',textContent:whereT()}),'مرورگر ممکن است داده‌های صفحه‌ای را که مدتی باز نشده پاک کند، پس صورتجلسهٔ مهم را دریافت کنید.'+(IOS?' اگر صفحه را از دکمهٔ Share به Home Screen اضافه کنید، ماندگارتر است.':''))))};
+$('b-list').onclick=async()=>{await flush();
+  const box=el('div',{id:'rows'}),st=el('p',{id:'cl2',className:'small',role:'status'});
+  const rows=async()=>{let a=[];try{a=await tx('meet','readonly',s=>s.getAll())||[]}catch{}const here=new Set(a.map(x=>x.id)),rm=new Set(cdel());if(cOn())for(const x of cl.list||[])if(!here.has(x.id)&&!rm.has(x.id)&&!gone.has(x.id))a.push({...x,far:1});a.sort((p,q)=>q.updated-p.updated);
+    box.replaceChildren(...a.map(x=>{const c=CS[x.id],where=!cOn()?'':x.far?'، در فضای ابری':c&&x.updated<=c.upd&&arr(x.recs).every(r=>arr(c.up).includes(r.p))?'، روی همین دستگاه و فضای ابری':'، هنوز کامل به فضای ابری نرفته';
+      const r=el('div',{className:'meet'},el('button',{onclick:()=>{d.close();if(x.id!==m.id)open(x.id)}},el('b',{textContent:x.title||'جلسهٔ بی‌نام'}),el('br'),el('span',{className:'small',textContent:x.date+(x.dur?'، '+hms(x.dur):'')+(x.id===m.id?'، باز است':'')+where})),sure(el('button',{textContent:'حذف'}),cOn()?'از همه‌جا حذف شود؟':'حذف شود؟',()=>{r.remove();drop(x.id)}));return r}),...(a.length?[]:[el('p',{textContent:'هنوز جلسه‌ای ذخیره نشده است.',style:'margin-top:12px'})]))};
+  await rows();const d=dlg('lst','جلسه‌ها',el('button',{className:'big',id:'new',textContent:'جلسهٔ تازه',onclick:async()=>{d.close();await stopRec();job?.stop();await flush();m=fresh();tab='rec';note('');ls.set('cur','');draw()}}),
+    CLOUD&&!cOn()&&el('button',{id:'golink',style:'width:100%;margin-top:10px',textContent:'دیدن جلسه‌های دستگاه‌های دیگر',onclick:()=>{d.close();$('b-set').click()}}),st,box);
+  cl.draw=()=>{if(d.isConnected&&d.open&&!d.querySelector('[data-sure]'))rows()};cUi();sync()};
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
-(async()=>{draw();const id=ls.get('cur'),x=id&&await load(id);if(x&&!want&&!has(m)){m=x;tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
+(async()=>{draw();soon(1500);const id=ls.get('cur'),x=id&&await load(id);if(x&&!want&&!has(m)){m=x;tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
   const crash=ls.get('mload');if(crash){ls.set('mload','');if(crash==='localbig'&&MOB){ls.set('acc','local');note('حالت دقیق‌تر روی این گوشی باز نشد و به حالت عادی برگشت. دوباره «متن جلسه» را بزنید.',1)}else note('دفعهٔ قبل آماده کردن مدل فارسی نیمه‌کاره ماند. برنامه‌های باز دیگر را ببندید و دوباره «متن جلسه» را بزنید.',1)}})();
 }</script></body></html>
