@@ -75,6 +75,7 @@ dialog .top{display:flex;align-items:center;margin-bottom:12px}dialog h2{flex:1}
 .sw{display:grid;grid-template-columns:1fr 30px;gap:12px;align-items:center;color:var(--ink);font-size:17px;cursor:pointer}.sw input{width:26px;height:26px;min-height:0;accent-color:var(--act)}
 @media(min-width:700px){dialog{border-radius:20px;margin:auto}#steps button{font-size:18px}}
 @media print{#head,#steps,#note,.noprint,.x{display:none!important}main{padding:0}}
+#qr{max-width:260px;margin:14px auto;background:#fff;border-radius:12px;padding:6px}#qr svg{display:block;width:100%;height:auto}
 </style></head><body>
 <header id="head"><div class="in"><div class="row"><button id="b-list">جلسه‌ها</button><span class="grow"></span><button id="b-info">مشخصات</button><button id="b-set">تنظیمات</button></div>
 <input id="title" aria-label="عنوان جلسه" placeholder="عنوان جلسه را بنویسید" autocomplete="off"></div></header>
@@ -130,7 +131,9 @@ async function drop(id,own=true){if(own&&cOn()&&(CS[id]||cl.list?.some(x=>x.id==
 /* ---- فضای ابری: نسخهٔ هر جلسه و تکه‌های صدا در گوگل‌درایو صاحب برنامه، تا در همهٔ دستگاه‌ها دیده شود ----
    نسخهٔ محلی همیشه اصل کار است. هر جلسه شمارهٔ نسخه دارد؛ اگر در دو دستگاه هم‌زمان عوض شود، هر دو نسخه می‌ماند. */
 const CLOUD=String(window.CLOUD_URL||'').trim(),cOn=()=>!!(CLOUD&&ls.get('ctok'));
-const J0=(k,d)=>{try{return JSON.parse(ls.get(k))||d}catch{return d}},cdel=()=>arr(J0('cdel',[]));
+/* لینک ورود: کلید بعد از # می‌آید، پس به هیچ سروری فرستاده نمی‌شود و هر کس لینک را باز کند بدون رمز وصل است */
+const byLink=()=>{const t=/^#k=([\w-]{61,90})$/.exec(location.hash)?.[1];if(!CLOUD||!t||t===ls.get('ctok'))return false;ls.set('ctok',t);return true};
+let came=byLink();const J0=(k,d)=>{try{return JSON.parse(ls.get(k))||d}catch{return d}},cdel=()=>arr(J0('cdel',[]));
 let CS=J0('cs',{}),cT=0,cTry=0;const csave=()=>ls.set('cs',JSON.stringify(CS));
 const cl={list:null,busy:false,again:false,err:'',up:'',draw:null};
 class CloudErr extends Error{}
@@ -141,6 +144,13 @@ const must=async(op,o,ms,ok=[])=>{const r=await cloud(op,o,ms);if(r.status!==200
 const b64=b=>new Promise((r,j)=>{const f=new FileReader();f.onload=()=>r(f.result.slice(f.result.lastIndexOf(',')+1));f.onerror=()=>j(Error('read'));f.readAsDataURL(b)});
 const whereT=()=>cOn()?'صدا و متن جلسه‌ها روی این دستگاه و در گوگل‌درایو شما ذخیره می‌شود. ':'صدا و متن جلسه‌ها فقط روی همین دستگاه می‌ماند. ';
 const soon=ms=>{if(!cOn())return;clearTimeout(cT);cT=setTimeout(sync,ms)};
+/* صدا در تکه‌های ۱۲۸ کیلوبایتی می‌رود تا با اینترنت کند هم تمام شود و بعد از قطعی از همان‌جا ادامه پیدا کند */
+const STEP=131072;
+async function sendPart(id,p,b,say){if(b.size<=STEP)return must('part',{id,p,type:b.type,b64:await b64(b)},120000,[404]);
+  const h=await must('have',{id,p},60000,[404]);if(h.status===404||h.up.includes(p))return h;const got=new Set(h.have.map(x=>x.join())),q=[];let done=0,stop=null;
+  for(let o=0;o<b.size;o+=STEP){const n=Math.min(STEP,b.size-o);got.has(o+','+n)?done+=n:q.push(o)}say(done/b.size);
+  const run=async()=>{while(q.length&&!stop){const o=q.shift(),c=b.slice(o,o+STEP);for(let t=0;;t++)try{await must('piece',{id,p,off:o,b64:await b64(c)},100000);break}catch(e){if(t>2||e.message==='auth'||e.message==='full')stop=e;if(stop)throw stop;await new Promise(r=>setTimeout(r,1500*2**t))}done+=c.size;say(done/b.size)}};
+  const w=await Promise.allSettled([run(),run(),run()]);if(stop)throw stop;const f=w.find(x=>x.reason);if(f)throw f.reason;return must('join',{id,p,total:b.size,step:STEP,type:b.type},180000,[404])}
 /* تکه‌ای که روی این دستگاه نیست از فضای ابری می‌آید و همین‌جا می‌ماند */
 const inFly=new Map();
 async function partBlob(mid,p){const b=await partLocal(mid,p);if(b||!cOn()||!CS[mid])return b;const k=mid+':'+p;if(!inFly.has(k))inFly.set(k,(async()=>{
@@ -154,42 +164,56 @@ async function pull(id){const r=await must('get',{id},90000,[404]);if(r.status==
 async function fork(x){const y={...JSON.parse(JSON.stringify(x)),id:fresh().id,title:(x.title||'جلسهٔ بی‌نام')+' (نسخهٔ این دستگاه)',updated:Date.now()};
   for(const r of arr(y.recs)){const b=await partBlob(x.id,r.p);if(b){const buf=await b.arrayBuffer();await tx('audio','readwrite',o=>o.add({mid:y.id,part:r.p,buf,type:b.type}))}}await tx('meet','readwrite',s=>s.put(y))}
 const readable=x=>[x.min&&asText(x),arr(x.segs).length&&'متن کامل جلسه\n'+x.segs.map(s=>'['+hms(s.t)+'] '+(s.sp?s.sp+': ':'')+s.x).join('\n')].filter(Boolean).join('\n\n');
-async function sync(){clearTimeout(cT);if(!cOn())return;if(cl.busy){cl.again=true;return}cl.busy=true;cl.again=false;cUi();let held=false;
+async function sync(){clearTimeout(cT);if(!cOn())return;if(cl.busy){cl.again=true;return}
+  /* اگر برنامه در چند تب باز باشد فقط یکی می‌فرستد */
+  return navigator.locks?navigator.locks.request('cloud',{ifAvailable:true},l=>l?sync1():void(cl.busy?cl.again=true:soon(15000))):sync1()}
+async function sync1(){cl.busy=true;cl.again=false;cUi();let held=false;const todo=[];
   try{await flush();CS=J0('cs',{});
     for(const id of cdel()){await must('del',{id});delete CS[id];csave();ls.set('cdel',JSON.stringify(cdel().filter(i=>i!==id)))}
-    const L=await must('list'),R=new Map(L.meets.map(x=>[x.id,x])),del=new Set(L.del);cl.list=L.meets;cl.draw?.();
+    const L=await must('list'),R=new Map(L.meets.map(x=>[x.id,x])),del=new Set(L.del),hid=new Set(L.gone);cl.list=L.meets;cl.draw?.();
     const all=(await tx('meet','readonly',s=>s.getAll())).sort((a,b)=>b.updated-a.updated);
     for(const {id} of all){if(gone.has(id))continue;await flush();let x=await tx('meet','readonly',s=>s.get(id));if(!x)continue;let r=R.get(id),s=CS[id];
       if(!r&&s&&del.has(id)&&x.updated<=s.upd){if(!active(id)&&!typing(id))await drop(id,false);continue}
+      if(!r&&s&&hid.has(id)&&x.updated<=s.upd){CS[id]={...s,gone:1};continue}
       if(r&&!s)s=r.updated>=x.updated?{rev:r.updated===x.updated?r.rev:0,upd:x.updated}:{rev:r.rev,upd:0};
       const changed=!r||!s||x.updated>s.upd;
       if(r&&s.rev<r.rev){if(active(id)||typing(id)){held=true;continue}if(changed){await fork(x);cl.again=true}await pull(id);if(changed&&m.id===id)note('این جلسه در دستگاه دیگری هم تغییر کرده بود. هر دو نسخه در «جلسه‌ها» هست.');continue}
       if(changed){if(m.id===id&&(job||busy)){held=true}else{const q=await must('put',{id,base:r?r.rev:0,json:JSON.stringify(x),text:readable(x),meta:{title:x.title,date:x.date,dur:x.dur,n:arr(x.recs).length,min:!!x.min,txt:!!arr(x.segs).length,updated:x.updated}},120000,[409]);
           if(q.status===409){cl.again=true;continue}CS[id]={rev:q.rev,upd:x.updated,up:q.up};csave();r={id,rev:q.rev,up:q.up,title:x.title,date:x.date,dur:x.dur,updated:x.updated};cl.list=[...cl.list.filter(z=>z.id!==id),r]}}
       else CS[id]={...s,up:r.up};
-      if(!r)continue;const miss=arr(x.recs).filter(z=>!r.up.includes(z.p));let i=0;
-      for(const z of miss){i++;if(live&&m.id===id&&z.p===live.p||gone.has(id))continue;await aq;const b=await partLocal(id,z.p);if(!b)continue;
-        cl.up='در حال فرستادن صدا به فضای ابری، بخش '+fa(i)+' از '+fa(miss.length)+'. صفحه را باز نگه دارید.';cUi();if(!document.hidden)awake();
-        const q=await must('part',{id,p:z.p,type:b.type,b64:await b64(b)},240000,[404]);if(q.status===404){cl.again=true;break}r.up=q.up;CS[id]={...CS[id],up:q.up};csave();cl.draw?.()}
+      if(r)todo.push([id,r,arr(x.recs)])}
+    csave();cUi();cl.draw?.();
+    /* اول متن همهٔ جلسه‌ها، بعد صدا که سنگین‌تر است */
+    for(const [id,r,recs] of todo){const miss=recs.filter(z=>!r.up.includes(z.p));let i=0;
+      for(const z of miss){i++;if(cl.again||gone.has(id))break;if(live&&m.id===id&&z.p===live.p)continue;await aq;const b=await partLocal(id,z.p);if(!b)continue;if(!document.hidden)awake();
+        const q=await sendPart(id,z.p,b,f=>{cl.up='در حال فرستادن صدا به فضای ابری، بخش '+fa(i)+' از '+fa(miss.length)+(f?'، '+fa(Math.floor(f*100))+'٪':'')+'. صفحه را باز نگه دارید.';cUi()});if(q.status===404){cl.again=true;break}r.up=q.up;CS[id]={...CS[id],up:q.up};csave();cl.draw?.()}
       cl.up='';cUi()}
     csave();cl.err='';cTry=0}
-  catch(e){cl.err=e.message==='auth'?'رمز فضای ابری را دوباره در تنظیمات وارد کنید.':e.message==='full'?'گوگل‌درایو پر است. جا باز کنید تا ذخیرهٔ ابری ادامه پیدا کند.':'به فضای ابری وصل نشد. خودکار دوباره امتحان می‌شود و چیزی از بین نمی‌رود.';if(cOn()){clearTimeout(cT);cT=setTimeout(sync,Math.min(300000,15000*2**cTry++))}}
+  catch(e){cl.err=e.message==='auth'?'این دستگاه دیگر وصل نیست. لینک ورود را دوباره باز کنید یا در تنظیمات رمز را بزنید.':e.message==='full'?'گوگل‌درایو پر است. جا باز کنید تا ذخیرهٔ ابری ادامه پیدا کند.':'به فضای ابری وصل نشد. خودکار دوباره امتحان می‌شود و چیزی از بین نمی‌رود.';if(cOn()){clearTimeout(cT);cT=setTimeout(sync,Math.min(300000,15000*2**cTry++))}}
   finally{cl.busy=false;cl.up='';if(!want&&!job&&!busy)try{wake?.release()}catch{}cUi();cl.draw?.();if(cl.again&&!cl.err)soon(1000);else if(held)soon(20000)}}
-function cUi(){const c=CS[m.id],n=m.recs.length,ok=c&&m.updated<=c.upd&&m.recs.every(r=>arr(c.up).includes(r.p)),t=!cOn()?(cl.err&&CLOUD?cl.err:''):cl.up||cl.err||(n&&!want?ok?'این جلسه در فضای ابری ذخیره شد و در دستگاه‌های دیگر هم دیده می‌شود.':cl.busy?'در حال هماهنگ شدن با فضای ابری…':'':'');
+/* بار اول که لینک معمولی باز می‌شود یک بار رمز می‌پرسد؛ اگر بسته شود دیگر خودکار نمی‌پرسد */
+function enter(){const d=dlg('ent','ورود',cloudBox());d.addEventListener('close',()=>{if(!cOn())ls.set('noask','1')})}
+function cUi(){if(cOn()&&$('ent')){$('ent').close();$('b-list').click()}const c=CS[m.id],n=m.recs.length,ok=c&&!c.gone&&m.updated<=c.upd&&m.recs.every(r=>arr(c.up).includes(r.p)),t=!cOn()?(cl.err&&CLOUD?cl.err:''):cl.up||cl.err||(n&&!want?ok?'این جلسه در فضای ابری ذخیره شد و در دستگاه‌های دیگر هم دیده می‌شود.':cl.busy?'در حال هماهنگ شدن با فضای ابری…':'':'');
   $('cl').textContent=want&&!paused?'':t;const q=$('cl2');if(q)q.textContent=!cOn()?'':cl.up||cl.err||(cl.busy?'در حال هماهنگ شدن با فضای ابری…':'فضای ابری هماهنگ است.');$('cbox')?.fill?.();if($('where'))$('where').textContent=whereT()}
-/* بخش تنظیمات: ورود با یک رمز، فقط یک بار در هر دستگاه */
+async function linkBox(){const url=location.origin+location.pathname+'#k='+ls.get('ctok'),qr=el('div',{id:'qr'}),msg=el('p',{id:'lmsg',className:'small',role:'status'});
+  dlg('link','لینک ورود',el('p',{textContent:'دوربین گوشی را جلوی این کد بگیرید، یا لینک را بفرستید. هر کس لینک را باز کند بدون رمز وارد می‌شود.'}),qr,
+    el('div',{className:'row'},el('button',{id:'lcopy',textContent:'کپی کردن لینک',onclick:async()=>{try{await navigator.clipboard.writeText(url);msg.textContent='لینک کپی شد.'}catch{msg.replaceChildren('لینک را از اینجا بردارید:',el('input',{readOnly:true,value:url,dir:'ltr',onfocus:e=>e.target.select()}))}}}),
+      navigator.share&&el('button',{textContent:'فرستادن لینک',onclick:()=>navigator.share({title:'دستیار صورتجلسه',url}).catch(()=>{})})),msg,
+    el('p',{className:'small',textContent:'هر کس این لینک را داشته باشد همهٔ جلسه‌ها را می‌بیند و دانلود می‌کند و می‌تواند از برنامه حذف کند. جلسهٔ حذف‌شده در گوگل‌درایو می‌ماند. فقط به کسی بدهید که باید به جلسه‌ها دسترسی داشته باشد.'}));
+  try{if(!W.qrcode)await new Promise((r,j)=>{const x=el('script',{src:'qr.js',onload:r,onerror:j});document.head.append(x)});const q=W.qrcode(0,'M');q.addData(url);q.make();qr.innerHTML=q.createSvgTag({cellSize:4,margin:16,scalable:true})}catch{qr.textContent='کد تصویری باز نشد. لینک را کپی کنید.'}}
+/* بخش تنظیمات: وصل شدن با رمز یا لینک ورود، فقط یک بار در هر دستگاه */
 function cloudBox(){const b=el('section',{id:'cbox'}),h=()=>el('h3',{textContent:'فضای ابری'});let mode='';
   b.fill=()=>{const k=cOn()?'on':mode||'ask';if(b.dataset.k===k){if(k==='on')b.querySelector('#cst').textContent=cl.up||cl.err||(cl.busy?'در حال هماهنگ شدن…':'وصل است. جلسه‌ها در پوشهٔ «صورتجلسه‌ها» در گوگل‌درایو ذخیره می‌شوند.');return}b.dataset.k=k;
-    if(k==='on'){b.replaceChildren(h(),el('p',{id:'cst',className:'small',role:'status'}),el('div',{className:'row'},el('button',{textContent:'هماهنگ شدن الان',onclick:()=>sync()}),sure(el('button',{textContent:'قطع کردن این دستگاه'}),'مطمئنید؟ جلسه‌ها پاک نمی‌شوند.',()=>{ls.set('ctok','');clearTimeout(cT);cl.list=null;cl.err='';mode='login';cUi()})));b.fill();return}
+    if(k==='on'){b.replaceChildren(h(),el('p',{id:'cst',className:'small',role:'status'}),el('button',{className:'big',id:'golk',style:'margin:10px 0',textContent:'لینک ورود برای گوشی و دیگران',onclick:linkBox}),el('div',{className:'row'},el('button',{textContent:'هماهنگ شدن الان',onclick:()=>sync()}),sure(el('button',{textContent:'قطع کردن این دستگاه'}),'مطمئنید؟ جلسه‌ها پاک نمی‌شوند.',()=>{ls.set('ctok','');if(location.hash)history.replaceState(null,'',location.pathname+location.search);clearTimeout(cT);cl.list=null;cl.err='';mode='login';cUi()})));b.fill();return}
     const neu=k==='new',F=(id,l)=>el('label',{style:'margin-top:10px'},l,el('input',{id,type:'password',autocomplete:neu?'new-password':'current-password',dir:'ltr'})),msg=el('p',{id:'cmsg',className:'small',role:'status'});
     const go=el('button',{className:'big',id:'clogin',style:'margin-top:12px',textContent:neu?'ساختن رمز و وصل شدن':'وصل کردن این دستگاه',disabled:k==='ask',onclick:async()=>{const v=$('cpass').value;msg.textContent='';
       if(neu&&v.length<8){msg.textContent='رمز باید دست‌کم ۸ حرف باشد.';return}if(neu&&v!==$('cpass2').value){msg.textContent='دو رمز یکی نیستند.';return}if(!v)return;go.disabled=true;msg.textContent='در حال وصل شدن…';
       try{const r=await cloud('login',{pass:v,create:neu});if(r.status===200){cl.err='';ls.set('ctok',r.token);cUi();sync();return}if(r.status===428||neu&&r.status===403){mode=neu?'login':'new';b.fill();return}
         msg.textContent=r.status===403?'رمز درست نیست.':r.status===429?'چند بار رمز اشتباه وارد شده است. یک ساعت بعد دوباره امتحان کنید.':r.status===422?'رمز باید دست‌کم ۸ حرف باشد.':'فضای ابری جواب نداد. دوباره بزنید.'}catch{msg.textContent='به فضای ابری وصل نشد. اینترنت را بررسی کنید.'}go.disabled=false}});
-    b.replaceChildren(h(),el('p',{className:'small',textContent:neu?'یک رمز بسازید. با همین رمز، جلسه‌ها را در گوشی و کامپیوتر می‌بینید. رمز را به کسی ندهید؛ هر کس آن را داشته باشد همهٔ جلسه‌ها را می‌بیند.':'با رمز خودتان وصل شوید تا صدا و متن جلسه‌ها در همهٔ دستگاه‌ها دیده شود. در هر دستگاه فقط یک بار لازم است.'}),F('cpass',neu?'رمز تازه (دست‌کم ۸ حرف)':'رمز'),neu&&F('cpass2','تکرار رمز')||'',go,msg);
+    b.replaceChildren(h(),el('p',{className:'small',textContent:neu?'یک رمز بسازید. با همین رمز، جلسه‌ها را در گوشی و کامپیوتر می‌بینید. رمز را به کسی ندهید؛ هر کس آن را داشته باشد همهٔ جلسه‌ها را می‌بیند.':'لینک ورود را در این دستگاه باز کنید تا بدون رمز وصل شود. لینک در دستگاه وصل‌شده، در همین بخش تنظیمات است. اگر لینک ندارید، رمز را بزنید.'}),F('cpass',neu?'رمز تازه (دست‌کم ۸ حرف)':'رمز'),neu&&F('cpass2','تکرار رمز')||'',go,msg);
     if(k==='ask')cloud('state').then(r=>{mode=r.set?'login':'new';b.fill()}).catch(()=>{mode='login';b.fill()})};
   b.fill();return b}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)soon(500)});addEventListener('online',()=>soon(500));setInterval(()=>{if(!document.hidden&&!want)sync()},90000);
+addEventListener('hashchange',()=>{if(byLink()){cl.err='';document.querySelectorAll('dialog').forEach(d=>d.close());$('b-list').click()}});document.addEventListener('visibilitychange',()=>{if(!document.hidden)soon(500)});addEventListener('online',()=>soon(500));setInterval(()=>{if(!document.hidden&&!want)sync()},90000);
 
 /* ---- ضبط: صدا در تکه‌های چنددقیقه‌ای ذخیره می‌شود تا جلسهٔ چندساعته هم سالم بماند ---- */
 let want=false,starting=false,mr=null,stream=null,ac=null,an=null,wake=null,tick=0,last=0,peak=0,rms=0,cur=null,full=false,aq=Promise.resolve(),paused=false,live=null;
@@ -452,12 +476,12 @@ $('b-set').onclick=()=>{const c=el('input',{type:'checkbox',id:'accB',checked:ac
 $('b-list').onclick=async()=>{await flush();
   const box=el('div',{id:'rows'}),st=el('p',{id:'cl2',className:'small',role:'status'});
   const rows=async()=>{let a=[];try{a=await tx('meet','readonly',s=>s.getAll())||[]}catch{}const here=new Set(a.map(x=>x.id)),rm=new Set(cdel());if(cOn())for(const x of cl.list||[])if(!here.has(x.id)&&!rm.has(x.id)&&!gone.has(x.id))a.push({...x,far:1});a.sort((p,q)=>q.updated-p.updated);
-    box.replaceChildren(...a.map(x=>{const c=CS[x.id],where=!cOn()?'':x.far?'، در فضای ابری':c&&x.updated<=c.upd&&arr(x.recs).every(r=>arr(c.up).includes(r.p))?'، روی همین دستگاه و فضای ابری':'، هنوز کامل به فضای ابری نرفته';
-      const r=el('div',{className:'meet'},el('button',{onclick:()=>{d.close();if(x.id!==m.id)open(x.id)}},el('b',{textContent:x.title||'جلسهٔ بی‌نام'}),el('br'),el('span',{className:'small',textContent:x.date+(x.dur?'، '+hms(x.dur):'')+(x.id===m.id?'، باز است':'')+where})),sure(el('button',{textContent:'حذف'}),cOn()?'از همه‌جا حذف شود؟':'حذف شود؟',()=>{r.remove();drop(x.id)}));return r}),...(a.length?[]:[el('p',{textContent:'هنوز جلسه‌ای ذخیره نشده است.',style:'margin-top:12px'})]))};
+    box.replaceChildren(...a.map(x=>{const c=CS[x.id],where=!cOn()?'':c?.gone?'، فقط روی همین دستگاه':x.far?'، در فضای ابری':c&&x.updated<=c.upd&&arr(x.recs).every(r=>arr(c.up).includes(r.p))?'، روی همین دستگاه و فضای ابری':'، هنوز کامل به فضای ابری نرفته';
+      const r=el('div',{className:'meet'},el('button',{onclick:()=>{d.close();if(x.id!==m.id)open(x.id)}},el('b',{textContent:x.title||'جلسهٔ بی‌نام'}),el('br'),el('span',{className:'small',textContent:x.date+(x.dur?'، '+hms(x.dur):'')+(x.id===m.id?'، باز است':'')+where})),sure(el('button',{textContent:'حذف'}),cOn()?'از برنامه حذف شود؟':'حذف شود؟',()=>{r.remove();drop(x.id)}));return r}),...(a.length?[]:[el('p',{textContent:'هنوز جلسه‌ای ذخیره نشده است.',style:'margin-top:12px'})]))};
   await rows();const d=dlg('lst','جلسه‌ها',el('button',{className:'big',id:'new',textContent:'جلسهٔ تازه',onclick:async()=>{d.close();await stopRec();job?.stop();await flush();m=fresh();tab='rec';note('');ls.set('cur','');draw()}}),
-    CLOUD&&!cOn()&&el('button',{id:'golink',style:'width:100%;margin-top:10px',textContent:'دیدن جلسه‌های دستگاه‌های دیگر',onclick:()=>{d.close();$('b-set').click()}}),st,box);
+    CLOUD&&!cOn()&&el('button',{id:'golink',style:'width:100%;margin-top:10px',textContent:'دیدن جلسه‌های دستگاه‌های دیگر',onclick:()=>{d.close();enter()}}),st,box);
   cl.draw=()=>{if(d.isConnected&&d.open&&!d.querySelector('[data-sure]'))rows()};cUi();sync()};
 if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
-(async()=>{draw();soon(1500);const id=ls.get('cur'),x=id&&await load(id);if(x&&!want&&!has(m)){m=x;tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
+(async()=>{draw();soon(1500);if(came)setTimeout(()=>$('b-list').click(),300);else if(CLOUD&&!cOn()&&!ls.get('noask')&&!location.hash)enter();const id=ls.get('cur'),x=id&&await load(id);if(x&&!want&&!has(m)){m=x;tab=m.min?'min':m.segs.length?'raw':'rec';draw()}
   const crash=ls.get('mload');if(crash){ls.set('mload','');if(crash==='localbig'&&MOB){ls.set('acc','local');note('حالت دقیق‌تر روی این گوشی باز نشد و به حالت عادی برگشت. دوباره «متن جلسه» را بزنید.',1)}else note('دفعهٔ قبل آماده کردن مدل فارسی نیمه‌کاره ماند. برنامه‌های باز دیگر را ببندید و دوباره «متن جلسه» را بزنید.',1)}})();
 }</script></body></html>
